@@ -24,7 +24,7 @@ from src.components.data import db_exists
 from src.components.ui import CSS
 from src.config import ConfigError, get_settings
 from src.pages import (btc_boden_top, btc_signals, idx_boden_top, compare, consensus, cot, data_admin, fundamental, gex, method, ml_backtest, ml_effects, ml_forecast, ml_regime, ml_terminal, ml_top,
-                       overview, pizza, champagne, ipo,
+                       overview, pizza, champagne, ipo, commodities, hormuz,
                        profile, quality, sectors, table)
 
 st.set_page_config(page_title="S&P 500 Balance Sheet Intelligence", page_icon="📊", layout="wide")
@@ -88,6 +88,9 @@ if db_exists():
             st.Page(gex.page, title="Gamma Exposure (GEX)", icon=":material/bolt:", url_path="gex"),
             st.Page(ipo.page, title="Nasdaq-IPOs", icon=":material/rocket_launch:", url_path="ipo"),
             st.Page(pizza.page, title="Pizza-Index (Konflikt)", icon=":material/local_pizza:", url_path="pizza"),
+            st.Page(hormuz.page, title="Strasse von Hormus", icon=":material/sailing:", url_path="hormus"),
+            st.Page(commodities.page, title="Rohstoffe & Inflation", icon=":material/agriculture:",
+                    url_path="rohstoffe"),
             st.Page(champagne.page, title="Champagner-Index", icon=":material/wine_bar:", url_path="champagner"),
             st.Page(consensus.page, title="Modell-Konsens S&P 500", icon=":material/how_to_vote:", url_path="konsens"),
             st.Page(ml_forecast.page, title="ML-Prognosen", icon=":material/insights:", url_path="ml-prognosen"),
