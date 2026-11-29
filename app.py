@@ -23,7 +23,7 @@ if is_cloud():
 from src.components.data import db_exists
 from src.components.ui import CSS
 from src.config import ConfigError, get_settings
-from src.pages import (btc_signals, compare, consensus, cot, data_admin, fundamental, gex, method, ml_backtest, ml_effects, ml_forecast, ml_regime, ml_terminal, ml_top,
+from src.pages import (btc_boden_top, btc_signals, compare, consensus, cot, data_admin, fundamental, gex, method, ml_backtest, ml_effects, ml_forecast, ml_regime, ml_terminal, ml_top,
                        overview, pizza, champagne, ipo,
                        profile, quality, sectors, table)
 
@@ -96,6 +96,7 @@ if db_exists():
             st.Page(ml_top.page, title="Top-Warnung", icon=":material/warning:", url_path="top-warnung"),
         ],
         "Krypto": [
+            st.Page(btc_boden_top.page, title="BTC Boden & Top", icon=":material/swap_vert:", url_path="btc-boden-top"),
             st.Page(btc_signals.page, title="BTC-Signale", icon=":material/currency_bitcoin:", url_path="btc-signale"),
         ],
         "Daten": [st.Page(quality.page, title="Datenqualität", icon=":material/fact_check:", url_path="qualitaet"),
