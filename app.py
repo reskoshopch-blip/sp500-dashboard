@@ -23,7 +23,7 @@ if is_cloud():
 from src.components.data import db_exists
 from src.components.ui import CSS
 from src.config import ConfigError, get_settings
-from src.pages import (btc_boden_top, btc_signals, compare, consensus, cot, data_admin, fundamental, gex, method, ml_backtest, ml_effects, ml_forecast, ml_regime, ml_terminal, ml_top,
+from src.pages import (btc_boden_top, btc_signals, idx_boden_top, compare, consensus, cot, data_admin, fundamental, gex, method, ml_backtest, ml_effects, ml_forecast, ml_regime, ml_terminal, ml_top,
                        overview, pizza, champagne, ipo,
                        profile, quality, sectors, table)
 
@@ -82,6 +82,8 @@ if db_exists():
             st.Page(ml_terminal.page, title="Markt-Terminal", icon=":material/monitor_heart:", url_path="terminal"),
             st.Page(fundamental.page, title="Fundamental-Terminal", icon=":material/account_balance:",
                     url_path="fundamental"),
+            st.Page(idx_boden_top.page, title="Nasdaq & S&P Boden/Top", icon=":material/swap_vert:",
+                    url_path="index-boden-top"),
             st.Page(cot.page, title="COT-Signale", icon=":material/groups:", url_path="cot"),
             st.Page(gex.page, title="Gamma Exposure (GEX)", icon=":material/bolt:", url_path="gex"),
             st.Page(ipo.page, title="Nasdaq-IPOs", icon=":material/rocket_launch:", url_path="ipo"),
