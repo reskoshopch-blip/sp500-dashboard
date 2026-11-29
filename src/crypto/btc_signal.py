@@ -59,8 +59,8 @@ class Rule:
 
 def fetch_klines(symbol: str = "BTCUSDT", days: int = 730, client: httpx.Client | None = None,
                  now_ms: int | None = None, interval: str = "1h") -> pd.DataFrame:
-    """Lädt Kerzen (`interval`: 15m, 1h, 4h, 1d) der letzten `days` Tage (1000 Kerzen pro Anfrage)."""
-    step = {"15m": 900_000, "1h": HOUR_MS, "4h": 4 * HOUR_MS, "1d": 24 * HOUR_MS}[interval]
+    """Lädt Kerzen (`interval`: 5m, 15m, 1h, 4h, 1d) der letzten `days` Tage (1000 Kerzen pro Anfrage)."""
+    step = {"5m": 300_000, "15m": 900_000, "1h": HOUR_MS, "4h": 4 * HOUR_MS, "1d": 24 * HOUR_MS}[interval]
     now_ms = now_ms or int(time.time() * 1000)
     cur = now_ms - days * 24 * HOUR_MS
     own = client is None
