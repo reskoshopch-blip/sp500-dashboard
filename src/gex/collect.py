@@ -105,6 +105,12 @@ def main(argv=None) -> int:
     ap.add_argument("--min-hours", type=float, default=MIN_HOURS,
                     help="nur abrufen, wenn der letzte Abruf älter ist (z.B. 18 für einmal täglich)")
     a = ap.parse_args(argv)
+    try:                                       # Historie (SqueezeMetrics, seit 2011) – unabhängig von AnalyticsFX
+        from src.gex.history import run as hist_run
+        h = hist_run()
+        print(f"GEX-Historie bis {h['status']['date']} ({h['error'] or 'ok'})")
+    except Exception as exc:  # noqa: BLE001
+        print(f"GEX-Historie: {exc}", file=sys.stderr)
     try:
         r = collect(a.force, min_hours=a.min_hours)
     except AFXError as exc:

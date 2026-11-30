@@ -50,9 +50,17 @@ def fmt(v, d=2):
 
 def page() -> None:
     st.title("Gamma Exposure (GEX)")
+    t1, t2 = st.tabs(["Aktuell (SPY, QQQ, SPX)", "Historie S&P 500 seit 2011"])
+    with t2:
+        history_tab()
+    with t1:
+        current_tab()
+
+
+def current_tab() -> None:
     st.caption("Daten: AnalyticsFX-API (Optionsketten → Gamma der Market Maker je Strike). Die API liefert nur den "
                "aktuellen Stand – das Dashboard speichert deshalb jeden Abruf und die GEX-KI lernt mit jedem "
-               "abgeschlossenen Tag dazu.")
+               "abgeschlossenen Tag dazu. Die lange Historie steht im zweiten Tab.")
     from src.cloud.pull import is_cloud
     cloud = is_cloud()
     if not api_key() and not cloud:
@@ -190,6 +198,78 @@ def page() -> None:
     with st.expander("Wie lernt die GEX-KI?"):
         st.markdown(METHOD)
     st.caption(DISCLAIMER)
+
+
+@st.cache_data(show_spinner=False)
+def spx_history(v: float) -> pd.DataFrame:
+    d = pd.read_parquet(gdir() / "spx_history.parquet")
+    d["date"] = pd.to_datetime(d["date"])
+    return d.set_index("date")
+
+
+def history_tab() -> None:
+    st.caption("Tägliches GEX des S&P 500 seit 2011 (SqueezeMetrics, frei verfügbar). Damit lässt sich testen, was "
+               "nach negativem GEX oder einem Flip historisch passierte – die AnalyticsFX-Abrufe ergänzen das "
+               "für QQQ/SPY ab jetzt täglich.")
+    j = gdir() / "spx_history.json"
+    if not j.exists():
+        from src.cloud.pull import is_cloud
+        if not is_cloud() and st.button("Historie jetzt laden", type="primary"):
+            from src.gex.history import run
+            with st.spinner("Lade GEX-Historie …"):
+                run()
+            st.rerun()
+        st.info("Noch keine Historie. Auf dem PC `gex.bat` ausführen – die Historie wird dabei automatisch geladen "
+                "(danach täglich mit `pizza.bat`).")
+        return
+    m = json.loads(j.read_text(encoding="utf-8"))
+    s = m["status"]
+    (st.warning if s["negative"] else st.success)(f"**{'🔴 GEX negativ' if s['negative'] else '🟢 GEX positiv'}** – "
+                                                  f"{s['text']}  \nStand {s['date']}")
+    c = st.columns(4)
+    c[0].metric("S&P 500", fmt(s["price"], 0))
+    c[1].metric("GEX", f"{s['gex_bn']:+.2f} Mrd. $", f"{s['streak']} Tage {'negativ' if s['negative'] else 'positiv'}",
+                delta_color="off")
+    c[2].metric("GEX-Perzentil (3 J.)", f"{s['pct']:.0f}" if s["pct"] is not None else "–",
+                help="0 = tiefster Wert der letzten 3 Jahre, 100 = höchster.")
+    c[3].metric("DIX (Dark Pools)", f"{s['dix']:.1%}" if s.get("dix") else "–",
+                help="Anteil Kaufvolumen in Dark Pools. Über 45 % = Institutionelle kaufen.")
+    if m.get("error"):
+        st.caption(f"Neuer Abruf fehlgeschlagen ({m['error']}) – gespeicherte Historie wird gezeigt.")
+    d = spx_history((gdir() / "spx_history.parquet").stat().st_mtime)
+    span = st.radio("Zeitraum", ["1 Jahr", "3 Jahre", "Alles"], index=1, horizontal=True, key="gexh_span")
+    if span != "Alles":
+        d = d[d.index >= d.index.max() - pd.DateOffset(years=int(span[0]))]
+    plot(history_chart(d, theme_mode()), "gexh_chart")
+    st.markdown(f"##### Backtest S&P 500 seit {m['since'][:4]}")
+    bt = pd.DataFrame(m["backtest"])
+    st.dataframe(bt, hide_index=True, width="stretch",
+                 column_config={k: st.column_config.NumberColumn(format="percent") for k in bt.columns
+                                if k not in ("Zustand", "Tage")})
+    st.caption("Vola = annualisierte Schwankung der nächsten 5 Tage. «höher» = Anteil der Tage, an denen der S&P "
+               "danach höher stand. Kernaussage: negatives GEX = deutlich mehr Bewegung (grössere Ranges, Stops "
+               "weiter), aber kein Short-Signal – danach lief es im Schnitt sogar besser. Extrem hohes GEX = ruhig, "
+               "aber schwächere Renditen. Tage überlappen sich.")
+
+
+def history_chart(d: pd.DataFrame, mode: str) -> go.Figure:
+    from plotly.subplots import make_subplots
+    p = PALETTE[mode]
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.6, 0.4], vertical_spacing=0.04)
+    fig.add_trace(go.Scatter(x=d.index, y=d["price"], name="S&P 500", line=dict(color=p["text"], width=1.3),
+                             hovertemplate="%{x|%d.%m.%Y}: %{y:,.0f}<extra></extra>"), row=1, col=1)
+    neg = d[d["gex"] < 0]
+    fig.add_trace(go.Scatter(x=neg.index, y=neg["price"], mode="markers", name="GEX negativ",
+                             marker=dict(color=STATUS["NA"], size=4),
+                             hovertemplate="%{x|%d.%m.%Y}<extra>GEX negativ</extra>"), row=1, col=1)
+    fig.add_trace(go.Bar(x=d.index, y=d["gex_bn"], name="GEX (Mrd. $)",
+                         marker=dict(color=[STATUS["NA"] if v < 0 else STATUS["ok"] for v in d["gex_bn"]]),
+                         hovertemplate="%{x|%d.%m.%Y}: %{y:+.2f} Mrd.<extra>GEX</extra>"), row=2, col=1)
+    fig.update_yaxes(title_text="S&P 500", row=1, col=1)
+    fig.update_yaxes(title_text="GEX Mrd. $", row=2, col=1)
+    fig = base_layout(fig, mode, "S&P 500 und GEX – rot = negatives Gamma", height=520)
+    fig.update_layout(legend=dict(orientation="h", y=-0.12), bargap=0)
+    return fig
 
 
 def _mtime() -> float:
