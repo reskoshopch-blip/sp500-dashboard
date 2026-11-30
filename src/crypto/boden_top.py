@@ -202,11 +202,14 @@ def run(client: httpx.Client | None = None, price: pd.DataFrame | None = None) -
     wpd.rename_axis("d").to_frame().to_parquet(p)
     price = price if price is not None else fetch_price()
     d = build(price, fg, funding, wpd)
+    from src.crypto import btc_confluence as conf
+    d = conf.add_scores(d)
     d.rename_axis("d").reset_index().to_parquet(gd / "btc_boden_top.parquet", index=False)
     st = status(d)
     meta = {"updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "status": st,
             "backtest": backtest(d).to_dict("records"), "since": f"{d.dropna(subset=['fg']).index.min():%Y-%m-%d}",
-            "errors": errors}
+            "errors": errors,
+            "confluence": {"status": conf.status(d), "backtest": conf.backtest(d), "ml": conf.ml_check(d)}}
     atomic_write_text(gd / "btc_boden_top.json", json.dumps(meta, ensure_ascii=False, default=float))
     return meta
 

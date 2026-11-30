@@ -70,6 +70,8 @@ def page() -> None:
     if meta.get("errors"):
         st.caption("Nicht abrufbar: " + ", ".join(f"{k} ({v})" for k, v in meta["errors"].items()))
 
+    if meta.get("confluence"):
+        best_signals(meta["confluence"], d)
     plot(chart(d, theme_mode()), "bt_chart")
 
     st.markdown("##### Backtest über die ganze Historie (ab " + meta["since"][:4] + ")")
@@ -118,3 +120,37 @@ def chart(d: pd.DataFrame, mode: str) -> go.Figure:
     fig = base_layout(fig, mode, "Grün = Boden-Zone, rot = Gier (F&G > 75), Dreiecke = starkes Boden-Signal", height=560)
     fig.update_layout(legend=dict(orientation="h", y=-0.12))
     return fig
+
+
+def best_signals(cf: dict, d: pd.DataFrame) -> None:
+    """Nur die besten Signale: fester Konfluenz-Score (ML wurde getestet und war nicht besser)."""
+    s = cf["status"]
+    st.markdown("##### ⭐ Nur die besten Signale")
+    box = {"sehr_stark": st.success, "best": st.success, "hitze": st.warning}.get(s["level"], st.info)
+    head = {"sehr_stark": "🟢🟢 Sehr starkes Boden-Signal", "best": "🟢 Bestes Boden-Signal",
+            "hitze": "🟠 Überhitzt", "keins": "⚪ Kein Top-Signal"}[s["level"]]
+    since = ""
+    if "boden_score" in d and s["boden_score"] >= 4:
+        on = d["boden_score"] >= 4
+        start = on[~on].index.max()
+        first = on[on.index > start].index.min() if pd.notna(start) else on[on].index.min()
+        if pd.notna(first):
+            px0 = d.loc[first, "close"]
+            since = f" · aktiv seit {first:%d.%m.%Y} (BTC damals {px0:,.0f} $, seither {d['close'].iloc[-1] / px0 - 1:+.1%})".replace(",", "'")
+    box(f"**{head}** – {s['text']}  \nBoden-Score **{s['boden_score']}/6** · Top-Hitze {s['top_hitze']}/6{since}")
+    l, r = st.columns(2)
+    with l:
+        st.caption("Boden-Kriterien (ab 4 = Signal)")
+        st.markdown("  \n".join(f"{'✅' if v else '▫️'} {k}" for k, v in s["boden_checks"].items()))
+    with r:
+        st.caption("Top-Hitze (ab 4 = überhitzt, kein Short)")
+        st.markdown("  \n".join(f"{'🔥' if v else '▫️'} {k}" for k, v in s["top_checks"].items()))
+    bt = pd.DataFrame(cf["backtest"])
+    st.dataframe(bt, hide_index=True, width="stretch",
+                 column_config={k: PCT for k in bt.columns if k not in ("Zustand", "Tage")})
+    ml = cf.get("ml") or {}
+    st.caption("Tageswerte ab 2018. Wichtig: Seit Mitte 2022 war das beste Boden-Signal schwächer (Ø +4,6 % statt "
+               "+13,9 % nach 30 Tagen) – Einstieg trotzdem erst mit Regime-Wechsel/Sweep, nicht blind. "
+               "Hohe Top-Hitze war historisch KEIN Short-Signal: BTC lief danach meist weiter (Momentum)."
+               + (f" Ein gelerntes ML-Modell (Walk-Forward ab {ml['since']}, nur Vergangenheit) erreichte AUC "
+                  f"{ml['ml_auc']:.2f} – kaum besser als Zufall (0,50), deshalb der feste Score." if ml else ""))
