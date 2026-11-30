@@ -23,7 +23,8 @@ from src.config import get_settings
 from src.utils import atomic_write_text
 
 URL = "https://squeezemetrics.com/monitor/static/DIX.csv"
-HEADERS = {"User-Agent": "Mozilla/5.0 (dashboard; GEX history)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                         "Chrome/130.0 Safari/537.36", "Accept": "text/csv,*/*"}
 PCT_WIN = 756          # 3 Jahre für das Perzentil
 
 
@@ -144,6 +145,7 @@ def main() -> int:
     try:
         m = run()
     except Exception as exc:  # noqa: BLE001
+        atomic_write_text(gex_dir() / "spx_history_error.txt", f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M} {exc}")
         print(f"GEX-Historie fehlgeschlagen: {exc}", file=sys.stderr)
         return 1
     s = m["status"]

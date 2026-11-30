@@ -110,7 +110,9 @@ def main(argv=None) -> int:
         h = hist_run()
         print(f"GEX-Historie bis {h['status']['date']} ({h['error'] or 'ok'})")
     except Exception as exc:  # noqa: BLE001
-        print(f"GEX-Historie: {exc}", file=sys.stderr)
+        from src.utils import atomic_write_text
+        atomic_write_text(gex_dir() / "spx_history_error.txt", f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M} {exc!r}")
+        print(f"GEX-Historie: {exc!r}", file=sys.stderr)
     try:
         r = collect(a.force, min_hours=a.min_hours)
     except AFXError as exc:
