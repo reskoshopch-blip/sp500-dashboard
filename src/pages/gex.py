@@ -83,6 +83,20 @@ def page() -> None:
             for k, v in (stt.get("errors") or {}).items():
                 st.error(f"{k}: {v}")
     model = _read("model.json")
+    if (not model or not model.get("current")) and (gdir() / "snapshots.parquet").exists():
+        try:                                   # Auswertung fehlt (z.B. Absturz beim letzten Lernen) → jetzt nachholen
+            from src.gex.learn import run as learn_run
+            learn_run()
+            model = _read("model.json")
+        except Exception as exc:  # noqa: BLE001
+            st.caption(f"GEX-Auswertung nicht möglich: {exc}")
+    if model and model.get("current"):
+        newest = max(pd.Timestamp(v["taken_at"]) for v in model["current"].values())
+        age = (pd.Timestamp.now(tz="UTC") - newest).days
+        if age >= 3:
+            st.warning(f"Letzter GEX-Abruf vor {age} Tagen ({newest.tz_convert('Europe/Zurich'):%d.%m.%Y}). Auf dem PC "
+                       "`gex.bat` ausführen – seit dem Update läuft der Abruf auch automatisch mit `pizza.bat` "
+                       "(einmal pro Tag).")
     if not model or not model.get("current"):
         st.info("Noch keine Daten. Oben „GEX jetzt abrufen“ klicken. Für das tägliche Lernen am besten einmal "
                 "**gex_zeitplan.bat** ausführen – dann sammelt Windows jeden Börsentag um 22:15 automatisch.")
