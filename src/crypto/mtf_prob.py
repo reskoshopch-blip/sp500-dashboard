@@ -48,7 +48,11 @@ TFS: dict[str, TF] = {t.key: t for t in [
 ]}
 
 FEATURES = ["r1", "r5", "r20", "ema20_d", "ema50_d", "ema200_d", "ema50_slope", "rsi", "cvd5", "cvd20",
-            "absorption", "range_pos", "vol_z", "atr_pct", "regime"]
+            "absorption", "range_pos", "vol_z", "atr_pct", "regime",
+            "stoch_rsi", "macd_h", "bb_pct", "bb_width", "vwap_d", "obv_slope", "div_bear", "div_bull",
+            "sweep_hi", "sweep_lo", "wick_up", "wick_dn"]
+RSI_HI, RSI_LO = 70, 30
+DIV_LOOK = 30           # Kerzen zurück für Divergenzen und Sweeps
 
 
 def ema(s: pd.Series, n: int) -> pd.Series:
@@ -84,10 +88,121 @@ def features(df: pd.DataFrame) -> pd.DataFrame:
     d["vol_z"] = (lv - lv.rolling(50).mean()) / lv.rolling(50).std()
     tr = pd.concat([d["high"] - d["low"], (d["high"] - c.shift()).abs(), (d["low"] - c.shift()).abs()], axis=1).max(axis=1)
     d["atr_pct"] = tr.ewm(alpha=1 / 14, adjust=False).mean() / c
+    # ── zusätzliche Indikatoren ──
+    r_ = d["rsi"]
+    lo14, hi14 = r_.rolling(14).min(), r_.rolling(14).max()
+    d["stoch_rsi"] = ((r_ - lo14) / (hi14 - lo14).replace(0, np.nan)).fillna(0.5)
+    macd = ema(c, 12) - ema(c, 26)
+    d["macd_h"] = (macd - ema(macd, 9)) / c
+    mid, sd = c.rolling(20).mean(), c.rolling(20).std()
+    d["bb_pct"] = (c - (mid - 2 * sd)) / (4 * sd).replace(0, np.nan)
+    d["bb_width"] = 4 * sd / mid
+    if "ts" in d:                       # VWAP täglich verankert (auf 1d: 20-Kerzen-VWAP)
+        typ = (d["high"] + d["low"] + c) / 3
+        day = pd.to_datetime(d["ts"]).dt.floor("D")
+        if len(day) > 1 and day.nunique() == len(day):
+            vw = (typ * qv).rolling(20).sum() / qv.rolling(20).sum()
+        else:
+            vw = (typ * qv).groupby(day).cumsum() / qv.groupby(day).cumsum()
+        d["vwap"] = vw
+        d["vwap_d"] = c / vw - 1
+    else:
+        d["vwap"], d["vwap_d"] = np.nan, 0.0
+    obv = (np.sign(c.diff()).fillna(0) * qv.fillna(0)).cumsum()
+    d["obv_slope"] = (obv - obv.shift(10)) / qv.rolling(10).sum()
+    # Divergenzen: neues Hoch/Tief im Preis, RSI aber schwächer als beim letzten Extrem (nur Vergangenheit)
+    prev_hi = d["high"].shift(5).rolling(DIV_LOOK - 5).max()
+    prev_lo = d["low"].shift(5).rolling(DIV_LOOK - 5).min()
+    prev_rsi_hi = r_.shift(5).rolling(DIV_LOOK - 5).max()
+    prev_rsi_lo = r_.shift(5).rolling(DIV_LOOK - 5).min()
+    d["div_bear"] = ((d["high"] >= prev_hi) & (r_ < prev_rsi_hi - 3) & (prev_rsi_hi > 65)).astype(float)
+    d["div_bull"] = ((d["low"] <= prev_lo) & (r_ > prev_rsi_lo + 3) & (prev_rsi_lo < 35)).astype(float)
+    # Liquiditäts-Sweep: über das 20-Kerzen-Hoch gestochen, aber darunter geschlossen (bzw. umgekehrt)
+    h20, l20 = d["high"].shift(1).rolling(20).max(), d["low"].shift(1).rolling(20).min()
+    d["sweep_hi"] = ((d["high"] > h20) & (c < h20)).astype(float)
+    d["sweep_lo"] = ((d["low"] < l20) & (c > l20)).astype(float)
+    rng_ = (d["high"] - d["low"]).replace(0, np.nan)
+    d["wick_up"] = ((d["high"] - d[["open", "close"]].max(axis=1)) / rng_).fillna(0)
+    d["wick_dn"] = ((d[["open", "close"]].min(axis=1) - d["low"]) / rng_).fillna(0)
     e20_up = d["ema20"] > d["ema20"].shift(3)
     d["regime"] = np.select([(c > d["ema20"]) & (d["ema20"] > d["ema50"]) & e20_up,
                              (c < d["ema20"]) & (d["ema20"] < d["ema50"]) & ~e20_up], [1, -1], 0)
     return d
+
+
+SETUPS = {
+    # name: (Richtung, Beschreibung)
+    "short_rsi": ("Short", "RSI fällt von über 70 zurück (Überkauft-Abkühlung)"),
+    "short_div": ("Short", "Bärische RSI-Divergenz (neues Hoch, RSI schwächer)"),
+    "short_sweep": ("Short", "Sweep über das 20-Kerzen-Hoch, Schluss darunter, RSI > 60"),
+    "short_aplus": ("Short", "A+ Short: Divergenz oder Sweep + RSI war > 65 + Spot-CVD negativ"),
+    "long_rsi": ("Long", "RSI steigt von unter 30 zurück (Überverkauft-Erholung)"),
+    "long_div": ("Long", "Bullische RSI-Divergenz (neues Tief, RSI stärker)"),
+    "long_sweep": ("Long", "Sweep unter das 20-Kerzen-Tief, Schluss darüber, RSI < 40"),
+    "long_aplus": ("Long", "A+ Long: Divergenz oder Sweep + RSI war < 35 + Spot-CVD positiv"),
+}
+
+
+def setups(d: pd.DataFrame) -> pd.DataFrame:
+    """Setup-Signale je Kerze (bool), nur aus abgeschlossener Vergangenheit."""
+    r_ = d["rsi"]
+    s = pd.DataFrame(index=d.index)
+    s["short_rsi"] = (r_.shift(1) > RSI_HI) & (r_ <= RSI_HI)
+    s["short_div"] = d["div_bear"] > 0
+    s["short_sweep"] = (d["sweep_hi"] > 0) & (r_ > 60)
+    hot = r_.rolling(5).max() > 65
+    s["short_aplus"] = (s["short_div"] | s["short_sweep"]) & hot & (d["cvd5"] < 0)
+    s["long_rsi"] = (r_.shift(1) < RSI_LO) & (r_ >= RSI_LO)
+    s["long_div"] = d["div_bull"] > 0
+    s["long_sweep"] = (d["sweep_lo"] > 0) & (r_ < 40)
+    cold = r_.rolling(5).min() < 35
+    s["long_aplus"] = (s["long_div"] | s["long_sweep"]) & cold & (d["cvd5"] > 0)
+    return s.fillna(False)
+
+
+def setup_stats(d: pd.DataFrame, horizon: int) -> list[dict]:
+    """Was passierte nach jedem Setup? Treffer = Kurs nach `horizon` Kerzen in Setup-Richtung, dazu Ø Bewegung und
+    das Verhältnis von bester zu schlechtester Zwischenbewegung (MFE/MAE) im Vergleich zu jeder beliebigen Kerze."""
+    c = d["close"]
+    fwd = c.shift(-horizon) / c - 1
+    fmax = d["high"][::-1].rolling(horizon, min_periods=1).max()[::-1].shift(-1) / c - 1
+    fmin = d["low"][::-1].rolling(horizon, min_periods=1).min()[::-1].shift(-1) / c - 1
+    ok = fwd.notna()
+    base_up = float((fwd[ok] > 0).mean()) if ok.any() else np.nan
+    st_ = setups(d)
+    rows = []
+    for k, (side, desc) in SETUPS.items():
+        m = st_[k] & ok
+        # Signale innerhalb eines Horizonts zählen als eine Episode (sonst wirkt eine einzige Bewegung wie viele)
+        pos = np.flatnonzero(m.to_numpy())
+        keep, last_ = [], -10**9
+        for i in pos:
+            if i - last_ >= horizon:
+                keep.append(i)
+                last_ = i
+        m = pd.Series(False, index=m.index)
+        m.iloc[keep] = True
+        n = int(m.sum())
+        sign = -1 if side == "Short" else 1
+        if n:
+            hit = float(((fwd[m] * sign) > 0).mean())
+            avg = float((fwd[m] * sign).mean())
+            mfe = (-fmin[m] if side == "Short" else fmax[m]).mean()
+            mae = (fmax[m] if side == "Short" else -fmin[m]).mean()
+            ratio = float(mfe / mae) if mae and mae > 0 else np.nan
+        else:
+            hit = avg = ratio = np.nan
+        base = (1 - base_up) if side == "Short" else base_up
+        need = max(0.05, 2 * np.sqrt(base * (1 - base) / n)) if n else 1.0   # ~2 Standardfehler
+        rows.append({"key": k, "Setup": desc, "Richtung": side, "Signale": n, "Treffer": hit, "Basis": base,
+                     "Ø Bewegung": avg, "Chance/Risiko": ratio,
+                     "Vorteil": bool(n >= 20 and hit == hit and hit >= base + need)})
+    return rows
+
+
+def active_setups(d: pd.DataFrame, bars: int = 3) -> list[str]:
+    st_ = setups(d).tail(bars)
+    return [k for k in SETUPS if st_[k].any()]
 
 
 def add_target(d: pd.DataFrame, horizon: int) -> pd.DataFrame:
@@ -154,6 +269,16 @@ def checklist(row: pd.Series) -> list[dict]:
          "ja" if row["absorption"] > 0.02 else "nein"),
         ("Position in 50-Kerzen-Range", row["range_pos"], lambda v: v > 0.6, lambda v: v < 0.4,
          f"{row['range_pos'] * 100:.0f} %"),
+        ("Stoch-RSI", row["stoch_rsi"], lambda v: v < 0.2, lambda v: v > 0.8, f"{row['stoch_rsi'] * 100:.0f}"),
+        ("MACD-Histogramm", row["macd_h"], lambda v: v > 0, lambda v: v < 0, f"{row['macd_h'] * 1e4:+.1f} bp"),
+        ("Bollinger %B", row["bb_pct"], lambda v: v < 0.05, lambda v: v > 0.95, f"{row['bb_pct'] * 100:.0f} %"),
+        ("Preis vs. VWAP", row["vwap_d"], lambda v: v > 0, lambda v: v < 0, f"{row['vwap_d'] * 100:+.2f} %"),
+        ("OBV-Trend (10 Kerzen)", row["obv_slope"], lambda v: v > 0.1, lambda v: v < -0.1,
+         f"{row['obv_slope']:+.2f}"),
+        ("RSI-Divergenz", row["div_bull"] - row["div_bear"], lambda v: v > 0, lambda v: v < 0,
+         "bullisch" if row["div_bull"] else ("bärisch" if row["div_bear"] else "keine")),
+        ("Liquiditäts-Sweep", row["sweep_lo"] - row["sweep_hi"], lambda v: v > 0, lambda v: v < 0,
+         "unter Tief" if row["sweep_lo"] else ("über Hoch" if row["sweep_hi"] else "keiner")),
     ]
     return [{"Indikator": n, "Wert": txt, "Zustand": st(v, b, s)} for n, v, b, s, txt in items]
 
@@ -179,8 +304,12 @@ def analyze(df: pd.DataFrame, tf: TF) -> dict:
         prob = float(m.predict_proba(last[FEATURES].to_frame().T.astype(float))[:, 1][0])
         coefs = dict(zip(FEATURES, m[-1].coef_[0]))
     d["p_oos"] = oos
+    st_ = setups(d)
+    for k in SETUPS:
+        d[f"s_{k}"] = st_[k]
     return {"tf": tf, "frame": d, "last": last, "prob": prob, "label": label(prob), "eval": ev,
-            "checks": checklist(last), "coefs": coefs}
+            "checks": checklist(last), "coefs": coefs, "setup_stats": setup_stats(closed, tf.horizon),
+            "active": active_setups(closed)}
 
 
 def summary(results: dict[str, dict]) -> tuple[str, str]:

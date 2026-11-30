@@ -74,3 +74,19 @@ def test_page_renders(monkeypatch):
     at = AppTest.from_function(app, default_timeout=120).run()
     assert not at.exception, at.exception
     assert any("Gesamtbild" in (e.value or "") for e in list(at.success) + list(at.error) + list(at.warning))
+
+
+def test_setups_no_edge_on_random_walk():
+    flags = []
+    for seed in range(15):
+        d = mp.add_target(mp.features(_df(3000, seed=seed)), 24)
+        stats = mp.setup_stats(d, 24)
+        assert {x["key"] for x in stats} == set(mp.SETUPS)
+        flags += [x["Vorteil"] for x in stats]
+    assert sum(flags) / len(flags) < 0.08
+
+
+def test_new_features_present():
+    d = mp.features(_df(400))
+    for c in ("stoch_rsi", "macd_h", "bb_pct", "vwap_d", "div_bear", "sweep_hi"):
+        assert c in d and d[c].iloc[-50:].notna().all()

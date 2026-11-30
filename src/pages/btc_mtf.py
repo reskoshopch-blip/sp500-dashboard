@@ -51,7 +51,8 @@ def _chart(r: dict, mode: str) -> go.Figure:
     tf = r["tf"]
     d = r["frame"].tail(tf.view_bars).reset_index(drop=True)
     p = PALETTE[mode]
-    fig = make_subplots(rows=3, cols=1, shared_xaxes=True, row_heights=[0.6, 0.2, 0.2], vertical_spacing=0.03)
+    fig = make_subplots(rows=4, cols=1, shared_xaxes=True, row_heights=[0.5, 0.18, 0.16, 0.16],
+                        vertical_spacing=0.03)
     # Hintergrund: Regime aus den Out-of-Sample-Wahrscheinlichkeiten (ehrlich: so hätte es live ausgesehen)
     lab = d["p_oos"].map(mp.label)
     lab.iloc[-1] = r["label"]
@@ -68,6 +69,22 @@ def _chart(r: dict, mode: str) -> go.Figure:
     for n, c in ((20, p["series"][0]), (50, p["series"][3]), (200, p["series"][6])):
         fig.add_trace(go.Scatter(x=d["ts"], y=d[f"ema{n}"], name=f"EMA {n}", line=dict(width=1.2, color=c)),
                       row=1, col=1)
+    if "vwap" in d and d["vwap"].notna().any():
+        fig.add_trace(go.Scatter(x=d["ts"], y=d["vwap"], name="VWAP", line=dict(width=1, dash="dot",
+                                 color=p["muted"] if "muted" in p else p["text"])), row=1, col=1)
+    # Setup-Marker: rote Dreiecke = Short-Setups, grüne = Long-Setups (A+ grösser)
+    for side, col_, sym, y, keys in (("Short", COLORS["bärisch"], "triangle-down", d["high"] * 1.004,
+                                      ["short_rsi", "short_div", "short_sweep"]),
+                                     ("Long", COLORS["bullish"], "triangle-up", d["low"] * 0.996,
+                                      ["long_rsi", "long_div", "long_sweep"])):
+        m = d[[f"s_{k}" for k in keys if f"s_{k}" in d]].any(axis=1)
+        ap = d.get(f"s_{side.lower()}_aplus", pd.Series(False, index=d.index)).astype(bool)
+        for mask, size, nm in ((m & ~ap, 8, f"{side}-Setup"), (ap, 14, f"A+ {side}")):
+            if mask.any():
+                fig.add_trace(go.Scatter(x=d.loc[mask, "ts"], y=y[mask], mode="markers", name=nm,
+                                         marker=dict(symbol=sym, size=size, color=col_,
+                                                     line=dict(width=1, color="white") if size > 10 else None)),
+                              row=1, col=1)
     # Spot-CVD: intraday täglich verankert, sonst fortlaufend
     if tf.key in ("5m", "15m", "1h"):
         cvd = d.groupby(d["ts"].dt.floor("D"))["delta"].cumsum()
@@ -77,22 +94,77 @@ def _chart(r: dict, mode: str) -> go.Figure:
         name = "Spot-CVD (kumuliert)"
     fig.add_trace(go.Bar(x=d["ts"], y=cvd / 1e6, name=name,
                          marker_color=np.where(cvd >= 0, "#1baf7a", "#e34948")), row=2, col=1)
-    fig.add_trace(go.Scatter(x=d["ts"], y=d["p_oos"] * 100, name="Wahrscheinlichkeit (Test)",
-                             line=dict(color=p["series"][0], width=1.4)), row=3, col=1)
-    for y, c in ((mp.BULL * 100, COLORS["bullish"]), (mp.BEAR * 100, COLORS["bärisch"])):
+    fig.add_trace(go.Scatter(x=d["ts"], y=d["rsi"], name="RSI 14", line=dict(color=p["series"][4], width=1.3)),
+                  row=3, col=1)
+    fig.add_trace(go.Scatter(x=d["ts"], y=d["stoch_rsi"] * 100, name="Stoch-RSI", opacity=0.5,
+                             line=dict(color=p["series"][1], width=1)), row=3, col=1)
+    for y, c in ((mp.RSI_HI, COLORS["bärisch"]), (mp.RSI_LO, COLORS["bullish"])):
         fig.add_hline(y=y, line=dict(color=c, dash="dot", width=1), row=3, col=1)
-    base_layout(fig, mode, f"BTCUSDT {tf.label} – Hintergrund grün/rot = Modell bullish/bärisch", height=720)
+    for col_name, c, y in (("div_bear", COLORS["bärisch"], d["rsi"] + 4), ("div_bull", COLORS["bullish"], d["rsi"] - 4)):
+        m = d[col_name] > 0
+        if m.any():
+            fig.add_trace(go.Scatter(x=d.loc[m, "ts"], y=y[m], mode="markers", showlegend=False,
+                                     marker=dict(symbol="diamond", size=6, color=c),
+                                     hovertemplate="RSI-Divergenz<extra></extra>"), row=3, col=1)
+    fig.add_trace(go.Scatter(x=d["ts"], y=d["p_oos"] * 100, name="Wahrscheinlichkeit (Test)",
+                             line=dict(color=p["series"][0], width=1.4)), row=4, col=1)
+    for y, c in ((mp.BULL * 100, COLORS["bullish"]), (mp.BEAR * 100, COLORS["bärisch"])):
+        fig.add_hline(y=y, line=dict(color=c, dash="dot", width=1), row=4, col=1)
+    base_layout(fig, mode, f"BTCUSDT {tf.label} – Dreiecke = Setups (gross = A+), Hintergrund = Modell", height=860)
     fig.update_layout(xaxis_rangeslider_visible=False, showlegend=True)
     fig.update_yaxes(title_text="Preis $", row=1, col=1)
     fig.update_yaxes(title_text="Mio. $", row=2, col=1)
-    fig.update_yaxes(title_text="% auf", range=[0, 100], row=3, col=1)
+    fig.update_yaxes(title_text="RSI", range=[0, 100], row=3, col=1)
+    fig.update_yaxes(title_text="% auf", range=[0, 100], row=4, col=1)
     return fig
+
+
+def radar(results: dict) -> None:
+    """Short-/Long-Radar: aktive Setups (letzte 3 Kerzen) je Zeiteinheit mit ihrer Trefferquote in der Historie."""
+    st.subheader("🎯 Short- & Long-Radar (RSI, Divergenz, Sweep)")
+    rows, hist = [], []
+    for k, r in results.items():
+        stats = {x["key"]: x for x in r.get("setup_stats", [])}
+        for key in r.get("active", []):
+            x = stats.get(key, {})
+            rows.append({"Zeiteinheit": mp.TFS[k].label, "Richtung": ("🔴 " if x.get("Richtung") == "Short" else "🟢 ")
+                         + x.get("Richtung", ""), "Setup": x.get("Setup", key), "Treffer früher": x.get("Treffer"),
+                         "Basis": x.get("Basis"), "Signale": x.get("Signale"),
+                         "Bewährt": "✅" if x.get("Vorteil") else "–", "Modell": r["label"]})
+        for x in r.get("setup_stats", []):
+            hist.append({"Zeiteinheit": mp.TFS[k].label, "Horizont": mp.TFS[k].horizon_label, **{
+                c: x[c] for c in ("Richtung", "Setup", "Signale", "Treffer", "Basis", "Ø Bewegung", "Chance/Risiko")},
+                "Bewährt": "✅" if x["Vorteil"] else "–"})
+    pct = st.column_config.NumberColumn(format="percent")
+    if rows:
+        best = [r_ for r_ in rows if r_["Bewährt"] == "✅"]
+        if best:
+            st.success("**Bewährte Setups aktiv:** " + " · ".join(f"{b['Richtung']} {b['Zeiteinheit']}: {b['Setup']} "
+                                                              f"({b['Treffer früher']:.0%} Treffer)" for b in best))
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch",
+                     column_config={"Treffer früher": pct, "Basis": pct})
+    else:
+        st.info("Gerade kein Setup aktiv (letzte 3 Kerzen) auf keiner Zeiteinheit.")
+    with st.expander("Wie gut waren die Setups bisher? (je Zeiteinheit, geladene Historie)"):
+        if hist:
+            h = pd.DataFrame(hist)
+            side = st.radio("Richtung", ["Short", "Long", "Alle"], horizontal=True, key="mtf_side")
+            if side != "Alle":
+                h = h[h["Richtung"] == side]
+            st.dataframe(h, hide_index=True, width="stretch",
+                         column_config={"Treffer": pct, "Basis": pct, "Ø Bewegung": pct,
+                                        "Chance/Risiko": st.column_config.NumberColumn(format="%.2f")})
+        st.caption("Treffer = Kurs nach dem Horizont in Setup-Richtung; Basis = wie oft das bei jeder beliebigen Kerze "
+                   "so war. Chance/Risiko = Ø beste ÷ Ø schlechteste Zwischenbewegung (über 1 = mehr Luft als "
+                   "Gegenwind). Signale = unabhängige Episoden (Wiederholungen innerhalb eines Horizonts zählen einmal). «Bewährt» = mind. 20 Episoden und Treffer statistisch klar über der Basis (≈ 2 Standardfehler, mind. 5 Prozentpunkte). Kurze Zeiteinheiten "
+                   "haben wenig Historie – dort schwanken die Zahlen stark.")
 
 
 def page() -> None:
     st.title("BTC Multi-Timeframe")
-    st.caption("Wahrscheinlichkeit, dass BTC nach dem jeweiligen Horizont höher steht – geschätzt aus 15 Indikatoren "
-               "(Trend, Momentum, Spot-CVD, Range, Volumen, Volatilität, Regime) mit einer logistischen Regression. "
+    st.caption("Wahrscheinlichkeit, dass BTC nach dem jeweiligen Horizont höher steht – geschätzt aus 27 Indikatoren "
+               "(Trend, RSI, Stoch-RSI, MACD, Bollinger, VWAP, OBV, Spot-CVD, Divergenzen, Sweeps, Dochte, Volumen, "
+               "Volatilität, Regime) mit einer logistischen Regression. "
                "Daten: Binance BTCUSDT Spot, aktualisiert alle 30 Sekunden.")
     mode = theme_mode()
     sel = st.segmented_control("Chart-Zeiteinheit", list(mp.TFS), default="15m", key="mtf_tf",
@@ -123,6 +195,8 @@ def page() -> None:
 
         if sel in results:
             plot(_chart(results[sel], mode), key="mtf_chart")
+
+        radar(results)
 
         st.subheader("Indikator-Check je Zeiteinheit")
         rows = {}
