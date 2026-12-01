@@ -36,6 +36,41 @@ def _inputs(tf: str, bars: int, bucket: int):
     return _guard(ks.hyblock_inputs, tf, bars)
 
 
+@st.cache_data(ttl=3600, max_entries=20, show_spinner=False)
+def _klines_end(tf: str, days: int, end_ms: int):
+    from src.crypto.btc_signal import fetch_klines
+    return _guard(fetch_klines, "BTCUSDT", days, None, end_ms, tf)
+
+
+@st.cache_data(ttl=3600, max_entries=20, show_spinner=False)
+def _inputs_end(tf: str, bars: int, end_s: int):
+    return _guard(ks.hyblock_inputs, tf, bars, None, end_s)
+
+
+def _rp_shift(delta: pd.Timedelta) -> None:
+    cur = pd.Timestamp.combine(st.session_state["ks_rp_date"], st.session_state["ks_rp_time"])
+    new = min(cur + delta, pd.Timestamp.now(tz="Europe/Zurich").tz_localize(None))
+    st.session_state["ks_rp_date"] = new.date()
+    st.session_state["ks_rp_time"] = new.time().replace(second=0, microsecond=0)
+
+
+def replay_controls() -> tuple[pd.Timestamp, bool]:
+    if "ks_rp_date" not in st.session_state:
+        t0 = (pd.Timestamp.now(tz="Europe/Zurich") - pd.Timedelta(days=3)).tz_localize(None).floor("h")
+        st.session_state["ks_rp_date"], st.session_state["ks_rp_time"] = t0.date(), t0.time()
+    c = st.columns([2, 2, 1, 1, 1, 1])
+    c[0].date_input("Datum", key="ks_rp_date", max_value=pd.Timestamp.now(tz="Europe/Zurich").date(),
+                    min_value=(pd.Timestamp.now() - pd.Timedelta(days=1000)).date())
+    c[1].time_input("Uhrzeit (Zürich)", key="ks_rp_time", step=3600)
+    c[2].button("◀◀", key="ks_b1", on_click=_rp_shift, args=(-pd.Timedelta(days=1),), help="1 Tag zurück", width="stretch")
+    c[3].button("◀", key="ks_b2", on_click=_rp_shift, args=(-pd.Timedelta(hours=1),), help="1 Stunde zurück", width="stretch")
+    c[4].button("▶", key="ks_b3", on_click=_rp_shift, args=(pd.Timedelta(hours=1),), help="1 Stunde vor", width="stretch")
+    c[5].button("▶▶", key="ks_b4", on_click=_rp_shift, args=(pd.Timedelta(days=1),), help="1 Tag vor", width="stretch")
+    fut = st.checkbox("Zeigen, was danach passierte", value=True, key="ks_rp_future")
+    end = pd.Timestamp.combine(st.session_state["ks_rp_date"], st.session_state["ks_rp_time"])
+    return end.tz_localize("Europe/Zurich").tz_convert("UTC").floor("h"), fut
+
+
 def page() -> None:
     st.title("BTC Modell-Konsens")
     st.caption("Pro Zeiteinheit 5 feste Modelle (Indikator-Kombinationen). Jedes stimmt bullish oder bärisch. "
@@ -75,10 +110,20 @@ def kapitulation_view(m: ks.Model) -> int | None:
     if not hb.api_key():
         st.info("Braucht den Hyblock-Schlüssel (HYBLOCK_API_KEY in den Streamlit-Secrets).")
         return None
+    replay = st.toggle("⏪ Replay – zurück in die Vergangenheit", key="ks_replay")
+    cut, show_future = (None, True)
+    if replay:
+        cut, show_future = replay_controls()
     bucket = int(time.time() // 300)
     with st.spinner("Lade Open Interest, Volume-Delta und Liquidationen …"):
-        kl, e1 = _klines("1h", 100, bucket)
-        inp, e2 = _inputs("1h", 1500, bucket)
+        if replay:
+            fut_h = 72
+            end_s = min(int(cut.timestamp()) + fut_h * 3600, int(time.time()))
+            kl, e1 = _klines_end("1h", 100, end_s * 1000)
+            inp, e2 = _inputs_end("1h", 1500, end_s)
+        else:
+            kl, e1 = _klines("1h", 100, bucket)
+            inp, e2 = _inputs("1h", 1500, bucket)
     if e1 or kl is None or kl.empty:
         st.error(f"Binance-Kurse nicht abrufbar: {e1}")
         return None
@@ -97,6 +142,14 @@ def kapitulation_view(m: ks.Model) -> int | None:
     if d.empty:
         st.warning("Kurse und Hyblock-Daten passen zeitlich nicht zusammen.")
         return None
+    full = d
+    future = pd.DataFrame()
+    if replay:
+        future = d[d.index > cut]
+        d = d[d.index <= cut]
+        if d.empty:
+            st.warning("Für diesen Zeitpunkt gibt es keine Daten.")
+            return None
     last = d.iloc[-1]
     active = bool(d["sig_long"].tail(3).any())
     recent = d.index[d["sig_long"]].max() if d["sig_long"].any() else None
@@ -105,9 +158,21 @@ def kapitulation_view(m: ks.Model) -> int | None:
         f"Perzentile (30 T): OI-Delta {last['p_oi']:.0f} · Volume-Delta {last['p_vd']:.0f} · Long-Liqs "
         f"{last['p_ll']:.0f}" + (f"  \nLetztes Signal: {recent.tz_convert('Europe/Zurich'):%d.%m. %H:%M}"
                                   if recent is not None else ""))
+    if replay:
+        st.caption(f"Stand {cut.tz_convert('Europe/Zurich'):%d.%m.%Y %H:%M} · BTC {last['close']:,.0f} $".replace(",", "'"))
+        if len(future) >= 24 and show_future:
+            c0 = last["close"]
+            parts = []
+            for h_ in (1, 4, 24):
+                f = future.iloc[:h_]
+                parts.append(f"{h_} h: {f['close'].iloc[-1] / c0 - 1:+.2%} (hoch {f['high'].max() / c0 - 1:+.2%}, "
+                             f"tief {f['low'].min() / c0 - 1:+.2%})")
+            st.markdown("**Was danach passierte:** " + " · ".join(parts))
     span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=1, horizontal=True, key="ks_span")
     view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
-    plot(chart(view, theme_mode()), key="ks_kap_chart")
+    plot(chart(view, theme_mode(), future.head(48) if (replay and show_future) else None), key="ks_kap_chart")
+    if replay:
+        signal_table(full, d, cut, show_future)
     st.markdown("##### Test")
     st.caption("**Hyblock, 2 Jahre:** " + m.tested)
     ev = pd.DataFrame(ks.evaluate(d["sig_long"], d["close"], d["high"], d["low"]))
@@ -122,7 +187,40 @@ def kapitulation_view(m: ks.Model) -> int | None:
     return 1 if active else None
 
 
-def chart(d: pd.DataFrame, mode: str) -> go.Figure:
+def signal_table(full: pd.DataFrame, past: pd.DataFrame, cut: pd.Timestamp, show_future: bool) -> None:
+    """Alle Signale im Ausschnitt mit Ergebnis nach 4 h und 24 h (Ergebnisse nach dem Zeitpunkt optional verdeckt)."""
+    st.markdown("##### Signale bis zum gewählten Zeitpunkt – und was daraus wurde")
+    sig = past.index[past["sig_long"]]
+    sig = sig[sig >= past.index.max() - pd.Timedelta(days=30)]
+    if not len(sig):
+        st.caption("Keine Kapitulations-Signale in den 30 Tagen davor.")
+        return
+    c = full["close"]
+    rows = []
+    for t in sig:
+        i = c.index.get_loc(t)
+        row = {"Zeit": t.tz_convert("Europe/Zurich").strftime("%d.%m. %H:%M"), "Kurs": float(c.iloc[i])}
+        for h_ in (4, 24):
+            j = i + h_
+            hidden = (not show_future) and (t + pd.Timedelta(hours=h_) > cut)
+            if j < len(c) and not hidden:
+                r = c.iloc[j] / c.iloc[i] - 1
+                row[f"nach {h_} h"] = r
+                row[f"{h_} h"] = "✅" if r > 0 else "❌"
+            else:
+                row[f"nach {h_} h"] = np.nan
+                row[f"{h_} h"] = "🙈" if hidden else "⏳"
+        rows.append(row)
+    t_ = pd.DataFrame(rows)
+    done = t_[t_["24 h"].isin(["✅", "❌"])]
+    if len(done):
+        st.caption(f"Nach 24 h höher: {int((done['24 h'] == '✅').sum())} von {len(done)} · "
+                   f"Ø {done['nach 24 h'].mean():+.2%}")
+    st.dataframe(t_.iloc[::-1], hide_index=True, width="stretch",
+                 column_config={"nach 4 h": PCT, "nach 24 h": PCT, "Kurs": st.column_config.NumberColumn(format="%.0f")})
+
+
+def chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -> go.Figure:
     p = PALETTE[mode]
     fig = make_subplots(rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.46, 0.18, 0.18, 0.18])
     fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
@@ -138,6 +236,11 @@ def chart(d: pd.DataFrame, mode: str) -> go.Figure:
         fig.add_trace(go.Bar(x=d.index, y=d[col] / 1e6, name=nm, marker_color=[colfun(v) for v in d[col].fillna(0)],
                              hovertemplate="%{y:,.1f} Mio.<extra>" + nm + "</extra>"), row=row, col=1)
         fig.update_yaxes(title_text=f"{nm} (Mio.)", row=row, col=1)
+    if future is not None and len(future):
+        fig.add_trace(go.Candlestick(x=future.index, open=future["open"], high=future["high"], low=future["low"],
+                                     close=future["close"], name="danach (Zukunft)", opacity=0.45,
+                                     increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"), row=1, col=1)
+        fig.add_vline(x=d.index[-1], line=dict(color="#fab219", width=2, dash="dash"))
     fig.update_xaxes(rangeslider_visible=False)
     base_layout(fig, mode, "BTC 1h – Sterne = Kapitulations-Boden (alle drei Extreme gleichzeitig)", height=820)
     fig.update_layout(legend=dict(orientation="h", y=-0.06), bargap=0)
