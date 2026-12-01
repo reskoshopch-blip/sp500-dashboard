@@ -21,6 +21,7 @@ import pandas as pd
 from src.crypto import hyblock_api as hb
 
 PCT_WIN = 720
+MAX_HISTORY_DAYS = 1090
 
 
 @dataclass
@@ -88,6 +89,7 @@ def _pct(s: pd.Series, win: int = PCT_WIN) -> pd.Series:
 def _paged(h: hb.Hyblock, path: str, tf: str, start: int, end: int, **params) -> pd.DataFrame:
     """Holt eine Zeitreihe seitenweise (max. 1000 Kerzen je Abfrage)."""
     step = hb.TF_SECONDS[tf]
+    start = max(start, int(time.time()) - MAX_HISTORY_DAYS * 86400)   # Hyblock: höchstens ~1095 Tage zurück
     frames, cur = [], start
     while cur < end:
         js = h.get(path, coin="BTC", timeframe=tf, limit=1000, sort="asc", startTime=cur,
@@ -312,8 +314,32 @@ def orderbuch_tag(df: pd.DataFrame, strong=(0.6, -0.45), weak=(0.4, -0.2)) -> pd
     return d
 
 
-LIQ_PATHS = {"size": ("liquidationLevelsSize", "liquidationLevelSize"),
-             "count": ("liquidationLevelsCount", "liquidationLevelCount")}
+LIQ_PATHS = {"size": ("liqLevelsSize", "liquidationLevelsSize", "liqLevelSize", "liquidationLevelSize"),
+             "count": ("liqLevelsCount", "liquidationLevelsCount", "liqLevelCount", "liquidationLevelCount")}
+
+
+def _catalog_paths(h: hb.Hyblock, kind: str) -> list[str]:
+    """Endpunkt-Namen aus /catalog, die nach Liquidation-Levels (size/count) aussehen."""
+    import re
+    try:
+        js = h.get("catalog")
+    except Exception:  # noqa: BLE001
+        return []
+    found: list[str] = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+        elif isinstance(o, str) and len(o) < 60:
+            name = o.strip("/").split("/")[-1].split("?")[0]
+            if re.search(r"liq\w*level", name, re.I) and kind in name.lower() and "heat" not in name.lower():
+                found.append(name)
+    walk(js)
+    return list(dict.fromkeys(found))
 
 
 def _delta_col(d: pd.DataFrame) -> pd.Series | None:
@@ -337,8 +363,10 @@ def liqlevel_inputs(tf: str = "1h", bars: int = 1500, key: str | None = None, en
     start = end - hb.TF_SECONDS[tf] * (bars + PCT_WIN)
     out, info = {}, {}
     try:
+        cat: dict[str, list[str]] = {}
         for kind, paths in LIQ_PATHS.items():
-            for path in paths:
+            cat[kind] = _catalog_paths(h, kind)
+            for path in list(dict.fromkeys(cat[kind] + list(paths))):
                 try:
                     d = _paged(h, path, tf, start, end, exchange=hb.PERP_EX)
                 except Exception as exc:  # noqa: BLE001
@@ -350,7 +378,7 @@ def liqlevel_inputs(tf: str = "1h", bars: int = 1500, key: str | None = None, en
                     out[f"{kind}_delta"] = s
                     break
         if not out:
-            raise RuntimeError(f"Liquidation-Levels nicht abrufbar: {info}")
+            raise RuntimeError(f"Liquidation-Levels nicht abrufbar. Katalog: {cat} · Versuche: {info}")
         df = pd.DataFrame(out).sort_index()
         df.attrs["info"] = info
         return df

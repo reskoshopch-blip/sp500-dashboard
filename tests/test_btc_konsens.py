@@ -166,13 +166,14 @@ def test_liqlevels_delta_and_signals(monkeypatch):
 
     def fake(h, path, tf, s, e, **p):
         calls.append(path)
-        if path == "liquidationLevelsSize":
+        if path in ("liqLevelsSize", "liquidationLevelsSize", "liqLevelSize", "liqLevelsCount"):
             raise RuntimeError("404")
         if path == "liquidationLevelSize":
             v = np.sin(np.arange(900) / 20)
             return pd.DataFrame({"longSize": 1 + v, "shortSize": 1 - v}, index=idx)
         return pd.DataFrame({"delta": np.arange(900) % 7 - 3}, index=idx)
     monkeypatch.setattr(ks, "_paged", fake)
+    monkeypatch.setattr(ks, "_catalog_paths", lambda h, kind: [])
     monkeypatch.setattr(ks.hb.Hyblock, "close", lambda self: None)
     d = ks.liqlevel_inputs("1h", 100, key="x", end=1_800_000_000)
     assert list(d.columns) == ["size_delta", "count_delta"]
@@ -181,3 +182,27 @@ def test_liqlevels_delta_and_signals(monkeypatch):
     s = ks.liqlevels(d)
     assert s["sig_short"].any() and s["sig_long"].any()
     assert not (s["sig_short"] & s["sig_long"]).any()
+
+
+def test_paged_clamps_history():
+    import time
+    from src.crypto import konsens as ks
+    seen = []
+
+    class H:
+        def get(self, path, **p):
+            seen.append(p["startTime"])
+            return {"data": []}
+    now = int(time.time())
+    ks._paged(H(), "bidAskRatio", "1d", now - 2000 * 86400, now)
+    assert min(seen) >= now - ks.MAX_HISTORY_DAYS * 86400 - 5
+
+
+def test_catalog_discovery():
+    from src.crypto import konsens as ks
+
+    class H:
+        def get(self, path, **p):
+            return {"data": [{"name": "liquidationHeatmap"}, {"path": "/v2/liqLevelsSizeX"}, {"name": "liqLevelsCountX"}]}
+    assert ks._catalog_paths(H(), "size") == ["liqLevelsSizeX"]
+    assert ks._catalog_paths(H(), "count") == ["liqLevelsCountX"]

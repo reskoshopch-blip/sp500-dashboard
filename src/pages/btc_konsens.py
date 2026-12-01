@@ -530,8 +530,8 @@ def orderbuch_day_view(m: ks.Model) -> int | None:
         return None
     bucket = int(time.time() // 1800)
     with st.spinner("Lade Tageskerzen und Orderbuch-Ratio …"):
-        kl, e1 = _klines("1d", 1300, bucket)
-        ob, e2 = _ob_day(1300, bucket)
+        kl, e1 = _klines("1d", 1090, bucket)
+        ob, e2 = _ob_day(1090, bucket)
     if e1 or kl is None or kl.empty:
         st.error(f"Binance-Kurse nicht abrufbar: {e1}")
         return None
