@@ -42,6 +42,12 @@ MODELS: list[Model] = [
           "Hyblock 2 J.: 131 Std. · 1 h danach beste Bewegung Ø +1,8 % vs. schlechteste −1,1 % · nach 1 Tag "
           "Ø +0,26 % (normal −0,04 %) · nach 7 Tagen kein Vorteil → schneller Bounce, kein Trend-Boden. "
           "Gespiegelt als Top: kein Vorteil."),
+    Model("orderbuch_1h", "1h", "Orderbuch-Ungleichgewicht (Spot 0–2 %)", "Beide",
+          "Bid/Ask-Ratio Binance Spot (0–2 % Tiefe) > +0,4 = Long (Bids dominieren) · < −0,4 = Short (Asks dominieren). "
+          "Bot-Tracker-Delta und Slippage als Zusatzinfo.",
+          "Hyblock 2 J.: Ratio > +0,4 (1204 Std.): 1 h bis 1 Tag danach in 56 % der Fälle höher (normal 50 %), "
+          "beste vs. schlechteste Bewegung in 1 h Ø +0,82 % vs. −0,62 %. Ratio < −0,4 (1261 Std.): 1 h danach in "
+          "54 % tiefer, nach 7 Tagen Ø −1,0 % (normal −0,3 %). Schwacher, aber zweiseitiger Vorteil für Stunden."),
 ]
 
 
@@ -172,3 +178,38 @@ def vote(votes: list[int | None], rule: str = "A") -> str:
     if rule == "A":
         return "bullish" if bulls >= 3 else "bärisch"
     return "bullish" if bulls >= 4 else ("bärisch" if bulls <= 1 else "neutral")
+
+
+def orderbook_inputs(tf: str = "1h", bars: int = 1500, key: str | None = None, end: int | None = None) -> pd.DataFrame:
+    """Bid/Ask-Ratio (Binance Spot, 0–2 % Tiefe), Bot-Tracker-Delta und Slippage (max) als DataFrame."""
+    h = hb.Hyblock(key)
+    end = end or int(time.time())
+    start = end - hb.TF_SECONDS[tf] * bars
+    out = {}
+    try:
+        for name, path, field, params in (
+                ("ba_ratio", "bidAskRatio", ("bidAskRatio", "ratio", "value"),
+                 dict(exchange=hb.SPOT_EX, depth="0,2", marketTypes="all", advanceFilter="none")),
+                ("bot_delta", "botTracker", ("delta",), dict(exchange=hb.PERP_EX, marketTypes="all",
+                                                            advanceFilter="none")),
+                ("slippage", "slippage", ("max", "averageMax"), dict(exchange=hb.PERP_EX, marketTypes="all",
+                                                                     tradeType="all", advanceFilter="none"))):
+            try:
+                d = _paged(h, path, tf, start, end, **params)
+                v = _num(d, field)
+                if v is not None:
+                    out[name] = v
+            except Exception:  # noqa: BLE001
+                if name == "ba_ratio":
+                    raise
+        return pd.DataFrame(out).sort_index()
+    finally:
+        h.close()
+
+
+def orderbuch(df: pd.DataFrame, thr: float = 0.4) -> pd.DataFrame:
+    """Modell 2 (1h): Bid/Ask-Ratio > +thr = Long, < −thr = Short."""
+    d = df.copy()
+    d["sig_long"] = d["ba_ratio"] > thr
+    d["sig_short"] = d["ba_ratio"] < -thr
+    return d

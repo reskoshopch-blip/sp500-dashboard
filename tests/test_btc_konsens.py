@@ -51,3 +51,30 @@ def test_hyblock_inputs_paging(monkeypatch):
     d = ks.hyblock_inputs("1h", bars=300, end=now)
     assert {"oi_delta", "vol_delta", "liq_long", "liq_short"} <= set(d.columns)
     assert len(d) > 900
+
+
+def test_orderbuch_signals():
+    import pandas as pd
+    from src.crypto import konsens as ks
+    idx = pd.date_range("2026-01-01", periods=5, freq="h", tz="UTC")
+    d = ks.orderbuch(pd.DataFrame({"ba_ratio": [0.5, 0.1, -0.5, 0.4, -0.41]}, index=idx))
+    assert d["sig_long"].tolist() == [True, False, False, False, False]
+    assert d["sig_short"].tolist() == [False, False, True, False, True]
+
+
+def test_orderbook_inputs_optional_panels(monkeypatch):
+    import pandas as pd
+    from src.crypto import konsens as ks
+    idx = pd.date_range("2026-01-01", periods=3, freq="h", tz="UTC")
+
+    def fake(h, path, tf, start, end, **p):
+        if path == "bidAskRatio":
+            assert p["exchange"] == "binance_spot" and p["depth"] == "0,2"
+            return pd.DataFrame({"bidAskRatio": [0.5, -0.2, 0.1]}, index=idx)
+        if path == "botTracker":
+            raise RuntimeError("nicht im Plan")
+        return pd.DataFrame({"max": [100, 150, 90]}, index=idx)
+    monkeypatch.setattr(ks, "_paged", fake)
+    monkeypatch.setattr(ks.hb.Hyblock, "close", lambda self: None)
+    d = ks.orderbook_inputs("1h", 3, key="x", end=1_800_000_000)
+    assert list(d.columns) == ["ba_ratio", "slippage"]

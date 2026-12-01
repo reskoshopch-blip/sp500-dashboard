@@ -47,6 +47,16 @@ def _inputs_end(tf: str, bars: int, end_s: int):
     return _guard(ks.hyblock_inputs, tf, bars, None, end_s)
 
 
+@st.cache_data(ttl=300, max_entries=6, show_spinner=False)
+def _ob(tf: str, bars: int, bucket: int):
+    return _guard(ks.orderbook_inputs, tf, bars)
+
+
+@st.cache_data(ttl=3600, max_entries=20, show_spinner=False)
+def _ob_end(tf: str, bars: int, end_s: int):
+    return _guard(ks.orderbook_inputs, tf, bars, None, end_s)
+
+
 def _rp_shift(delta: pd.Timedelta) -> None:
     cur = pd.Timestamp.combine(st.session_state["ks_rp_date"], st.session_state["ks_rp_time"])
     new = min(cur + delta, pd.Timestamp.now(tz="Europe/Zurich").tz_localize(None))
@@ -94,26 +104,31 @@ def timeframe_tab(tf: str) -> None:
     if not models:
         st.info("Für diese Zeiteinheit sind noch keine Modelle eingetragen.")
         return
+    ctx = {"replay": False, "cut": None, "future": True}
+    if tf == "1h":
+        ctx["replay"] = st.toggle("⏪ Replay – zurück in die Vergangenheit (gilt für alle Modelle unten)",
+                                  key="ks_replay")
+        if ctx["replay"]:
+            ctx["cut"], ctx["future"] = replay_controls()
     for m in models:
         if m.key == "kapitulation_1h":
-            v = kapitulation_view(m)
-            votes.append(v)
+            votes.append(kapitulation_view(m, ctx))
+        elif m.key == "orderbuch_1h":
+            st.divider()
+            votes.append(orderbuch_view(m, ctx))
     votes += [None] * (ks.SLOTS[tf] - len(votes))
     c = st.columns(2)
     c[0].metric("Konsens Regel A", ks.vote(votes, "A"))
     c[1].metric("Konsens Regel B", ks.vote(votes, "B"))
 
 
-def kapitulation_view(m: ks.Model) -> int | None:
+def kapitulation_view(m: ks.Model, ctx: dict) -> int | None:
     st.subheader(f"Modell 1 · {m.name} ({m.side})")
     st.caption(m.rule)
     if not hb.api_key():
         st.info("Braucht den Hyblock-Schlüssel (HYBLOCK_API_KEY in den Streamlit-Secrets).")
         return None
-    replay = st.toggle("⏪ Replay – zurück in die Vergangenheit", key="ks_replay")
-    cut, show_future = (None, True)
-    if replay:
-        cut, show_future = replay_controls()
+    replay, cut, show_future = ctx["replay"], ctx["cut"], ctx["future"]
     bucket = int(time.time() // 300)
     with st.spinner("Lade Open Interest, Volume-Delta und Liquidationen …"):
         if replay:
@@ -172,7 +187,7 @@ def kapitulation_view(m: ks.Model) -> int | None:
     view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
     plot(chart(view, theme_mode(), future.head(48) if (replay and show_future) else None), key="ks_kap_chart")
     if replay:
-        signal_table(full, d, cut, show_future)
+        signal_table(full, d, cut, show_future, "sig_long", "Long", "ks_t1")
     st.markdown("##### Test")
     st.caption("**Hyblock, 2 Jahre:** " + m.tested)
     ev = pd.DataFrame(ks.evaluate(d["sig_long"], d["close"], d["high"], d["low"]))
@@ -187,13 +202,113 @@ def kapitulation_view(m: ks.Model) -> int | None:
     return 1 if active else None
 
 
-def signal_table(full: pd.DataFrame, past: pd.DataFrame, cut: pd.Timestamp, show_future: bool) -> None:
+def _episodes(sig: pd.Series, gap: int = 4) -> pd.Series:
+    """Nur den ersten Treffer einer Serie markieren (für Balken und Tabelle)."""
+    s = sig.fillna(False).astype(bool)
+    start = s & ~s.shift(1, fill_value=False).rolling(gap, min_periods=1).max().astype(bool)
+    return start
+
+
+def orderbuch_view(m: ks.Model, ctx: dict) -> int | None:
+    st.subheader(f"Modell 2 · {m.name}")
+    st.caption(m.rule)
+    if not hb.api_key():
+        st.info("Braucht den Hyblock-Schlüssel.")
+        return None
+    replay, cut, show_future = ctx["replay"], ctx["cut"], ctx["future"]
+    bucket = int(time.time() // 300)
+    with st.spinner("Lade Orderbuch-Ratio, Bot-Tracker und Slippage …"):
+        if replay:
+            end_s = min(int(cut.timestamp()) + 72 * 3600, int(time.time()))
+            kl, e1 = _klines_end("1h", 100, end_s * 1000)
+            ob, e2 = _ob_end("1h", 1500, end_s)
+        else:
+            kl, e1 = _klines("1h", 100, bucket)
+            ob, e2 = _ob("1h", 1500, bucket)
+    if e1 or kl is None or kl.empty:
+        st.error(f"Binance-Kurse nicht abrufbar: {e1}")
+        return None
+    if e2 or ob is None or ob.empty or "ba_ratio" not in ob:
+        st.error(f"Hyblock-Orderbuch nicht abrufbar: {e2 or (list(ob.columns) if ob is not None else '')}")
+        return None
+    d = ks.orderbuch(ob)
+    px = kl.copy()
+    px["ts"] = pd.to_datetime(px["ts"], utc=True)
+    d = d.join(px.set_index("ts")[["open", "high", "low", "close"]], how="inner")
+    full, future = d, pd.DataFrame()
+    if replay:
+        future, d = d[d.index > cut], d[d.index <= cut]
+        if d.empty:
+            st.warning("Für diesen Zeitpunkt gibt es keine Daten.")
+            return None
+    last = d.iloc[-1]
+    vote = 1 if last["sig_long"] else (-1 if last["sig_short"] else None)
+    box = st.success if vote == 1 else st.error if vote == -1 else st.info
+    box(f"**{'🟢 LONG – Bids dominieren' if vote == 1 else '🔴 SHORT – Asks dominieren' if vote == -1 else '⚪ Neutral'}**"
+        f" · Bid/Ask-Ratio {last['ba_ratio']:+.2f}"
+        + (f" · Bot-Delta {last['bot_delta']:+.0f}" if "bot_delta" in d and pd.notna(last.get("bot_delta")) else "")
+        + (f" · Slippage max {last['slippage']:.0f}" if "slippage" in d and pd.notna(last.get("slippage")) else ""))
+    span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=1, horizontal=True, key="ks_span2")
+    view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
+    plot(ob_chart(view, theme_mode(), future.head(48) if (replay and show_future) else None), key="ks_ob_chart")
+    st.markdown("##### Test")
+    st.caption("**Hyblock, 2 Jahre:** " + m.tested)
+    rows = []
+    for col, side in (("sig_long", "Long"), ("sig_short", "Short")):
+        for r in ks.evaluate(_episodes(d[col]), d["close"], d["high"], d["low"], side=side):
+            rows.append({"Richtung": side, **r})
+    ev = pd.DataFrame(rows)
+    st.dataframe(ev, hide_index=True, width="stretch", key="ks_ob_ev",
+                 column_config={k: PCT for k in ev.columns if k not in ("Richtung", "Horizont", "Signale")})
+    if replay:
+        dd = d.assign(sl=_episodes(d["sig_long"]), ss=_episodes(d["sig_short"]))
+        ff = full.assign(sl=_episodes(full["sig_long"]), ss=_episodes(full["sig_short"]))
+        signal_table(ff, dd, cut, show_future, "sl", "Long", "ks_t2")
+        signal_table(ff, dd, cut, show_future, "ss", "Short", "ks_t3")
+    return vote
+
+
+def ob_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -> go.Figure:
+    fig = make_subplots(rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.46, 0.2, 0.17, 0.17])
+    fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
+                                 name="BTCUSDT", increasing_line_color=GREEN, decreasing_line_color=RED), row=1, col=1)
+    for col, color in (("sig_long", GREEN), ("sig_short", RED)):
+        for t in d.index[_episodes(d[col])]:
+            fig.add_vrect(x0=t - pd.Timedelta(minutes=30), x1=t + pd.Timedelta(minutes=30), fillcolor=color,
+                          opacity=0.45, line_width=0, row="all", col=1)
+    fig.add_trace(go.Bar(x=d.index, y=d["ba_ratio"], name="Bid/Ask-Ratio Spot 0–2 %",
+                         marker_color=["#8fa3d6" if v >= 0 else RED for v in d["ba_ratio"].fillna(0)]), row=2, col=1)
+    for y in (0.4, -0.4):
+        fig.add_hline(y=y, line=dict(color=GREEN if y > 0 else RED, dash="dash", width=1), row=2, col=1)
+    if "bot_delta" in d:
+        fig.add_trace(go.Bar(x=d.index, y=d["bot_delta"], name="Bot-Tracker-Delta",
+                             marker_color=[GREEN if v >= 0 else RED for v in d["bot_delta"].fillna(0)]), row=3, col=1)
+    if "slippage" in d:
+        fig.add_trace(go.Bar(x=d.index, y=d["slippage"], name="Slippage max", marker_color="#b39ddb"), row=4, col=1)
+        fig.add_hline(y=145, line=dict(color="#fab219", dash="dot", width=1), row=4, col=1)
+    if future is not None and len(future):
+        fig.add_trace(go.Candlestick(x=future.index, open=future["open"], high=future["high"], low=future["low"],
+                                     close=future["close"], name="danach (Zukunft)", opacity=0.45,
+                                     increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"), row=1, col=1)
+        fig.add_vline(x=d.index[-1], line=dict(color="#fab219", width=2, dash="dash"))
+    for r, nm in ((2, "Ratio"), (3, "Bot-Delta"), (4, "Slippage")):
+        fig.update_yaxes(title_text=nm, row=r, col=1)
+    fig.update_xaxes(rangeslider_visible=False)
+    base_layout(fig, mode, "BTC 1h – grün = Bids dominieren (> +0,4), rot = Asks dominieren (< −0,4)", height=820)
+    fig.update_layout(legend=dict(orientation="h", y=-0.06), bargap=0)
+    return fig
+
+
+def signal_table(full: pd.DataFrame, past: pd.DataFrame, cut: pd.Timestamp, show_future: bool,
+                 col: str = "sig_long", side: str = "Long", key: str = "ks_t") -> None:
     """Alle Signale im Ausschnitt mit Ergebnis nach 4 h und 24 h (Ergebnisse nach dem Zeitpunkt optional verdeckt)."""
     st.markdown("##### Signale bis zum gewählten Zeitpunkt – und was daraus wurde")
-    sig = past.index[past["sig_long"]]
+    sig = past.index[past[col].fillna(False).astype(bool)]
+    if side == "Short" or col != "sig_long":
+        st.caption(f"{side}-Signale")
     sig = sig[sig >= past.index.max() - pd.Timedelta(days=30)]
     if not len(sig):
-        st.caption("Keine Kapitulations-Signale in den 30 Tagen davor.")
+        st.caption(f"Keine {side}-Signale in den 30 Tagen davor.")
         return
     c = full["close"]
     rows = []
@@ -204,7 +319,7 @@ def signal_table(full: pd.DataFrame, past: pd.DataFrame, cut: pd.Timestamp, show
             j = i + h_
             hidden = (not show_future) and (t + pd.Timedelta(hours=h_) > cut)
             if j < len(c) and not hidden:
-                r = c.iloc[j] / c.iloc[i] - 1
+                r = (c.iloc[j] / c.iloc[i] - 1) * (1 if side == "Long" else -1)
                 row[f"nach {h_} h"] = r
                 row[f"{h_} h"] = "✅" if r > 0 else "❌"
             else:
@@ -214,9 +329,9 @@ def signal_table(full: pd.DataFrame, past: pd.DataFrame, cut: pd.Timestamp, show
     t_ = pd.DataFrame(rows)
     done = t_[t_["24 h"].isin(["✅", "❌"])]
     if len(done):
-        st.caption(f"Nach 24 h höher: {int((done['24 h'] == '✅').sum())} von {len(done)} · "
+        st.caption(f"Nach 24 h richtig ({side}): {int((done['24 h'] == '✅').sum())} von {len(done)} · "
                    f"Ø {done['nach 24 h'].mean():+.2%}")
-    st.dataframe(t_.iloc[::-1], hide_index=True, width="stretch",
+    st.dataframe(t_.iloc[::-1], hide_index=True, width="stretch", key=key,
                  column_config={"nach 4 h": PCT, "nach 24 h": PCT, "Kurs": st.column_config.NumberColumn(format="%.0f")})
 
 
