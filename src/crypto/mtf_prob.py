@@ -50,7 +50,7 @@ TFS: dict[str, TF] = {t.key: t for t in [
 FEATURES = ["r1", "r5", "r20", "ema20_d", "ema50_d", "ema200_d", "ema50_slope", "rsi", "cvd5", "cvd20",
             "absorption", "range_pos", "vol_z", "atr_pct", "regime",
             "stoch_rsi", "macd_h", "bb_pct", "bb_width", "vwap_d", "obv_slope", "div_bear", "div_bull",
-            "sweep_hi", "sweep_lo", "wick_up", "wick_dn"]
+            "sweep_hi", "sweep_lo", "wick_up", "wick_dn", "umr", "umr_age"]
 RSI_HI, RSI_LO = 70, 30
 DIV_LOOK = 30           # Kerzen zurück für Divergenzen und Sweeps
 
@@ -65,6 +65,32 @@ def rsi(close: pd.Series, n: int = 14) -> pd.Series:
     dn = (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
     rs = up / dn.replace(0, np.nan)
     return (100 - 100 / (1 + rs)).fillna(50)
+
+
+UMR_LOOKBACK, UMR_THRESHOLD = 20, 1.5
+
+
+def momentum_regime(d: pd.DataFrame, lookback: int = UMR_LOOKBACK,
+                    threshold: float = UMR_THRESHOLD) -> tuple[pd.Series, pd.Series]:
+    """Universal Momentum Regime Detector v2.3 (Jonas' TradingView-Indikator), 1:1 nachgebaut.
+    Bewegung = True Range; hohe Dynamik = TR > SMA(TR[1], lookback) × threshold. Ein Regime-Wechsel passiert nur
+    bei hoher Dynamik und einer Richtungskerze (Schluss über Eröffnung und über Vorschluss bzw. umgekehrt), deren
+    Richtung vom aktuellen Regime abweicht. Rückgabe: Regime (1 grün, -1 rot, 0 noch keins) und Wechsel-Kerzen (gelb)."""
+    h, l, c, o = (d[k].to_numpy(float) for k in ("high", "low", "close", "open"))
+    pc = np.r_[np.nan, c[:-1]]
+    tr = np.where(np.isnan(pc), h - l, np.maximum.reduce([h - l, np.abs(h - pc), np.abs(l - pc)]))
+    avg = pd.Series(tr).shift(1).rolling(lookback).mean().to_numpy()
+    high_mom = ~np.isnan(avg) & (tr > avg * threshold)
+    direction = np.where((c > o) & (c > pc), 1, np.where((c < o) & (c < pc), -1, 0))
+    regime = np.zeros(len(c), dtype=int)
+    change = np.zeros(len(c), dtype=bool)
+    cur = 0
+    for i in range(len(c)):
+        if high_mom[i] and direction[i] != 0 and direction[i] != cur:
+            cur = int(direction[i])
+            change[i] = True
+        regime[i] = cur
+    return pd.Series(regime, index=d.index), pd.Series(change, index=d.index)
 
 
 def features(df: pd.DataFrame) -> pd.DataFrame:
@@ -127,6 +153,10 @@ def features(df: pd.DataFrame) -> pd.DataFrame:
     e20_up = d["ema20"] > d["ema20"].shift(3)
     d["regime"] = np.select([(c > d["ema20"]) & (d["ema20"] > d["ema50"]) & e20_up,
                              (c < d["ema20"]) & (d["ema20"] < d["ema50"]) & ~e20_up], [1, -1], 0)
+    umr, umr_ch = momentum_regime(d)
+    d["umr"] = umr.astype(float)
+    d["umr_change"] = umr_ch
+    d["umr_age"] = umr.groupby((umr != umr.shift()).cumsum()).cumcount().clip(upper=50).astype(float)
     return d
 
 
@@ -136,10 +166,14 @@ SETUPS = {
     "short_div": ("Short", "Bärische RSI-Divergenz (neues Hoch, RSI schwächer)"),
     "short_sweep": ("Short", "Sweep über das 20-Kerzen-Hoch, Schluss darunter, RSI > 60"),
     "short_aplus": ("Short", "A+ Short: Divergenz oder Sweep + RSI war > 65 + Spot-CVD negativ"),
+    "short_umr": ("Short", "Momentum-Regime kippt auf Rot (Universal Momentum Regime)"),
+    "short_entry": ("Short", "Dein Entry-Modell: Sweep über ein Hoch, dann Regime-Wechsel auf Rot"),
     "long_rsi": ("Long", "RSI steigt von unter 30 zurück (Überverkauft-Erholung)"),
     "long_div": ("Long", "Bullische RSI-Divergenz (neues Tief, RSI stärker)"),
     "long_sweep": ("Long", "Sweep unter das 20-Kerzen-Tief, Schluss darüber, RSI < 40"),
     "long_aplus": ("Long", "A+ Long: Divergenz oder Sweep + RSI war < 35 + Spot-CVD positiv"),
+    "long_umr": ("Long", "Momentum-Regime kippt auf Grün (Universal Momentum Regime)"),
+    "long_entry": ("Long", "Dein Entry-Modell: Sweep unter ein Tief, dann Regime-Wechsel auf Grün"),
 }
 
 
@@ -157,6 +191,13 @@ def setups(d: pd.DataFrame) -> pd.DataFrame:
     s["long_sweep"] = (d["sweep_lo"] > 0) & (r_ < 40)
     cold = r_.rolling(5).min() < 35
     s["long_aplus"] = (s["long_div"] | s["long_sweep"]) & cold & (d["cvd5"] > 0)
+    if "umr" in d:
+        to_bull = d["umr_change"].astype(bool) & (d["umr"] == 1)
+        to_bear = d["umr_change"].astype(bool) & (d["umr"] == -1)
+        s["long_umr"], s["short_umr"] = to_bull, to_bear
+        swept_lo = (d["sweep_lo"] > 0).rolling(8, min_periods=1).max().astype(bool)   # Sweep in den letzten 8 Kerzen
+        swept_hi = (d["sweep_hi"] > 0).rolling(8, min_periods=1).max().astype(bool)
+        s["long_entry"], s["short_entry"] = to_bull & swept_lo, to_bear & swept_hi
     return s.fillna(False)
 
 
@@ -279,6 +320,9 @@ def checklist(row: pd.Series) -> list[dict]:
          "bullisch" if row["div_bull"] else ("bärisch" if row["div_bear"] else "keine")),
         ("Liquiditäts-Sweep", row["sweep_lo"] - row["sweep_hi"], lambda v: v > 0, lambda v: v < 0,
          "unter Tief" if row["sweep_lo"] else ("über Hoch" if row["sweep_hi"] else "keiner")),
+        ("Momentum-Regime (TV-Indikator)", row.get("umr", 0), lambda v: v > 0, lambda v: v < 0,
+         {1: "grün", -1: "rot"}.get(int(row.get("umr", 0)), "–") + (" · neu" if row.get("umr_change") else "")
+         + f" ({int(row.get('umr_age', 0))} K.)"),
     ]
     return [{"Indikator": n, "Wert": txt, "Zustand": st(v, b, s)} for n, v, b, s, txt in items]
 
@@ -372,7 +416,7 @@ def signal_outcomes(full: pd.DataFrame, past: pd.DataFrame, horizon: int, view_b
         i = pos.get(t0)
         if i is None:
             continue
-        k = next((x for x in keys if x.endswith("aplus")), keys[0])
+        k = next((x for x in keys if x.endswith("entry")), next((x for x in keys if x.endswith("aplus")), keys[0]))
         side = SETUPS[k][0]
         sign = -1 if side == "Short" else 1
         j = i + horizon

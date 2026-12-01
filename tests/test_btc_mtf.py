@@ -98,3 +98,24 @@ def test_signal_outcomes():
     out = mp.signal_outcomes(full, past, 24, 240)
     assert set(out.columns) >= {"Zeit", "Richtung", "Ergebnis", "Nach Horizont"}
     assert set(out["Ergebnis"]) <= {"✅", "❌", "⏳ offen"}
+
+
+def test_momentum_regime_matches_pine_logic():
+    # 25 ruhige Kerzen, dann eine grosse grüne Kerze (Wechsel auf grün), dann eine grosse rote (Wechsel auf rot)
+    n = 30
+    o = np.full(n, 100.0); c = o + 0.1; h = c + 0.2; l = o - 0.2
+    c[24], h[24] = 103.0, 103.2          # grosse grüne Kerze: TR >> Schnitt, close>open, close>close[1]
+    o[26], c[26], l[26] = 102.5, 98.0, 97.8  # grosse rote Kerze
+    o[27:] = c[27:] = 98.0; h[27:] = 98.2; l[27:] = 97.8
+    d = pd.DataFrame({"open": o, "high": h, "low": l, "close": c})
+    reg, ch = mp.momentum_regime(d)
+    assert reg.iloc[23] == 0 and ch.iloc[24] and reg.iloc[24] == 1 and reg.iloc[25] == 1
+    assert ch.iloc[26] and reg.iloc[26] == -1 and not ch.iloc[27:].any()
+
+
+def test_entry_model_setups_present():
+    d = mp.features(_df(1500, seed=2))
+    s = mp.setups(d)
+    for k in ("long_umr", "short_umr", "long_entry", "short_entry"):
+        assert k in s
+    assert (s["long_entry"] <= s["long_umr"]).all()

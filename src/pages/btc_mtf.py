@@ -138,9 +138,22 @@ def _chart(r: dict, mode: str, liq: dict | None = None, future: pd.DataFrame | N
         if l_ in ("bullish", "bärisch"):
             fig.add_vrect(x0=g["ts"].iloc[0], x1=g["ts"].iloc[-1] + bar, fillcolor=COLORS[l_], opacity=0.10,
                           line_width=0, row=1, col=1)
-    fig.add_trace(go.Candlestick(x=d["ts"], open=d["open"], high=d["high"], low=d["low"], close=d["close"],
-                                 name="BTCUSDT", increasing_line_color="#1baf7a", decreasing_line_color="#e34948"),
-                  row=1, col=1)
+    if st.session_state.get("mtf_umr_colors", True) and "umr" in d:
+        # Kerzen wie im TradingView-Indikator: grün = Bull-Regime, rot = Bear-Regime, gelb = Regime-Wechsel
+        ch = d["umr_change"].astype(bool)
+        for mask, col_, nm in ((~ch & (d["umr"] == 1), "#1baf7a", "Momentum-Regime grün"),
+                               (~ch & (d["umr"] == -1), "#e34948", "Momentum-Regime rot"),
+                               (~ch & (d["umr"] == 0), "#8a8a8a", "kein Regime"),
+                               (ch, "#fab219", "Regime-Wechsel")):
+            g = d[mask]
+            if len(g):
+                fig.add_trace(go.Candlestick(x=g["ts"], open=g["open"], high=g["high"], low=g["low"], close=g["close"],
+                                             name=nm, increasing_line_color=col_, decreasing_line_color=col_,
+                                             increasing_fillcolor=col_, decreasing_fillcolor=col_), row=1, col=1)
+    else:
+        fig.add_trace(go.Candlestick(x=d["ts"], open=d["open"], high=d["high"], low=d["low"], close=d["close"],
+                                     name="BTCUSDT", increasing_line_color="#1baf7a", decreasing_line_color="#e34948"),
+                      row=1, col=1)
     for n, c in ((20, p["series"][0]), (50, p["series"][3]), (200, p["series"][6])):
         fig.add_trace(go.Scatter(x=d["ts"], y=d[f"ema{n}"], name=f"EMA {n}", line=dict(width=1.2, color=c)),
                       row=1, col=1)
@@ -185,6 +198,13 @@ def _chart(r: dict, mode: str, liq: dict | None = None, future: pd.DataFrame | N
                              line=dict(color=p["series"][0], width=1.4)), row=4, col=1)
     for y, c in ((mp.BULL * 100, COLORS["bullish"]), (mp.BEAR * 100, COLORS["bärisch"])):
         fig.add_hline(y=y, line=dict(color=c, dash="dot", width=1), row=4, col=1)
+    for key, col_, y, nm in (("s_long_entry", COLORS["bullish"], d["low"] * 0.992, "Entry-Modell Long"),
+                             ("s_short_entry", COLORS["bärisch"], d["high"] * 1.008, "Entry-Modell Short")):
+        if key in d and d[key].any():
+            m = d[key].astype(bool)
+            fig.add_trace(go.Scatter(x=d.loc[m, "ts"], y=y[m], mode="markers", name=nm,
+                                     marker=dict(symbol="star", size=15, color=col_, line=dict(width=1, color="white")),
+                                     hovertemplate="%{x|%d.%m. %H:%M}<extra>" + nm + "</extra>"), row=1, col=1)
     if liq:
         _liquidity(fig, d, liq, mode)
     if future is not None and len(future):
@@ -466,6 +486,7 @@ def page() -> None:
     show = st.pills("Liquidität einzeichnen", ["Offene Hochs/Tiefs", "Orderbuch-Wände", "Liquidations-Heatmap"],
                     selection_mode="multi", default=["Offene Hochs/Tiefs", "Orderbuch-Wände"]
                     + (["Liquidations-Heatmap"] if has_hb else []), key="mtf_liq") or []
+    st.toggle("Kerzen im Momentum-Regime färben (dein TradingView-Indikator)", value=True, key="mtf_umr_colors")
     replay = st.toggle("⏪ Zurück in die Vergangenheit (Replay)", key="mtf_replay",
                        help="Chart, Setups, Modell und Liquidität so anzeigen, wie sie zu einem früheren Zeitpunkt "
                             "aussahen – und sehen, ob ein Long- oder Short-Signal funktioniert hätte.")
