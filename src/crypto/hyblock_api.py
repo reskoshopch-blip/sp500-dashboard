@@ -170,6 +170,29 @@ def probe_bucket(h: "Hyblock", candidates: list[str], tf: str = "1h") -> str | N
     return found
 
 
+def diagnose_buckets(key: str | None = None) -> dict:
+    """Zeigt, was die API zu den Ordergrössen von volumeDelta sagt (Schlüssel wird nie ausgegeben)."""
+    h = Hyblock(key)
+    out: dict = {}
+    try:
+        for name in ("volumeDelta", "volume", "cvd"):
+            try:
+                out[f"endpointInfo {name}"] = str(h.get("endpointInfo", endpointName=name))[:2500]
+            except Exception as exc:  # noqa: BLE001
+                out[f"endpointInfo {name}"] = f"Fehler: {exc}"[:300]
+        out["erlaubte bucket-Werte"] = h.allowed("volumeDelta", "bucket")
+        tried = {}
+        for b in RETAIL_CANDIDATES[:4] + WHALE_CANDIDATES[:4]:
+            try:
+                tried[b] = f"{len(volume_delta(h, PERP_EX, '1h', b, limit=3))} Werte"
+            except Exception as exc:  # noqa: BLE001
+                tried[b] = str(exc)[:200]
+        out["Versuche"] = tried
+    finally:
+        h.close()
+    return out
+
+
 def diagnose(key: str | None = None) -> dict:
     """Rohantworten für die Fehlersuche (Schlüssel wird nie ausgegeben)."""
     h = Hyblock(key)

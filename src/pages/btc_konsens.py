@@ -746,7 +746,14 @@ def cvdrsi_view(m: ks.Model, ctx: dict) -> int | None:
         return None
     raw, meta = res
     if "vd_retail" not in raw or "vd_whale" not in raw:
-        st.warning("Die Grössen-Gruppen 0–10k / 100k–10M liefert die API gerade nicht – Modell 6 braucht beide.")
+        st.warning("Die Grössen-Gruppen 0–10k / 100k–10M liefert die API gerade nicht – Modell 6 braucht beide. "
+                   "Drück unten auf «Diagnose» und schick mir einen Screenshot vom Ergebnis.")
+        if st.button("🔍 Diagnose Ordergrössen", key="ks_diag_buckets"):
+            res_d, err_d = _guard(hb.diagnose_buckets)
+            if err_d:
+                st.error(err_d)
+            else:
+                st.json(res_d)
         return None
     px = kl.copy()
     px["ts"] = pd.to_datetime(px["ts"], utc=True)
