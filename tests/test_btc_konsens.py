@@ -119,14 +119,26 @@ def test_cvd_divergenz_whale_vs_retail_and_fallback():
     assert "wr_long" not in d2 and "sig_long" in d2
 
 
-def test_cvd_inputs_fallback(monkeypatch):
+def test_cvd_inputs_buckets_and_fallback(monkeypatch):
     import pandas as pd
     from src.crypto import konsens as ks
     idx = pd.date_range("2026-01-01", periods=3, freq="h", tz="UTC")
-    monkeypatch.setattr(ks.hb.Hyblock, "allowed", lambda self, e, p: [])
-    monkeypatch.setattr(ks.hb, "probe_bucket", lambda h, c, tf="1h": None)
     monkeypatch.setattr(ks.hb.Hyblock, "close", lambda self: None)
-    monkeypatch.setattr(ks, "_paged", lambda h, path, tf, s, e, **p: pd.DataFrame({"volumeDelta": [1, 2, 3]}, index=idx))
+    seen = []
+
+    def ok(h, path, tf, s, e, **p):
+        seen.append((p["exchange"], p["bucket"]))
+        return pd.DataFrame({"volumeDelta": [1, 2, 3]}, index=idx)
+    monkeypatch.setattr(ks, "_paged", ok)
+    d = ks.cvd_inputs("1h", 3, key="x", end=1_800_000_000)
+    assert ("binance_perp_stable", "1,2,3") in seen and ("binance_perp_stable", "5,6") in seen
+    assert set(d.columns) == {"vd_all", "vd_retail", "vd_whale", "vd_spot"} and not d.attrs["fallback"]
+
+    def bad_buckets(h, path, tf, s, e, **p):
+        if p["bucket"] != "all":
+            raise RuntimeError("422")
+        return pd.DataFrame({"volumeDelta": [1, 2, 3]}, index=idx)
+    monkeypatch.setattr(ks, "_paged", bad_buckets)
     d = ks.cvd_inputs("1h", 3, key="x", end=1_800_000_000)
     assert list(d.columns) == ["vd_all", "vd_spot"] and d.attrs["fallback"]
 

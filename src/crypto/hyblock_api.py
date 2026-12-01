@@ -146,9 +146,11 @@ def volume_delta(h: Hyblock, exchange: str, tf: str, bucket: str = "all", limit:
     return d[col].astype(float).rename(f"{exchange}:{bucket}") if col else pd.Series(dtype=float)
 
 
-RETAIL_CANDIDATES = ["0_10k", "0-10k", "0_10K", "0-10K", "0k_10k", "0k-10k", "0_10000", "0-10000", "small", "retail"]
-WHALE_CANDIDATES = ["100k_10m", "100k-10m", "100K_10M", "100K-10M", "100k_10M", "100000_10000000",
-                    "100000-10000000", "large", "whale", "100k_1m", "1m_10m"]
+# Hyblock nummeriert die Ordergrössen: 1=0–100, 2=100–1k, 3=1k–10k, 4=10k–100k, 5=100k–1M, 6=1M–10M, 7=10M+
+# (laut /endpointInfo volumeDelta; mehrere Nummern mit Komma werden zusammengezählt)
+RETAIL_BUCKET, WHALE_BUCKET = "1,2,3", "5,6"
+RETAIL_CANDIDATES = [RETAIL_BUCKET]
+WHALE_CANDIDATES = [WHALE_BUCKET]
 _BUCKET_CACHE: dict[str, str | None] = {}
 
 
@@ -182,9 +184,9 @@ def diagnose_buckets(key: str | None = None) -> dict:
                 out[f"endpointInfo {name}"] = f"Fehler: {exc}"[:300]
         out["erlaubte bucket-Werte"] = h.allowed("volumeDelta", "bucket")
         tried = {}
-        for b in RETAIL_CANDIDATES[:4] + WHALE_CANDIDATES[:4]:
+        for b in RETAIL_CANDIDATES + WHALE_CANDIDATES:
             try:
-                tried[b] = f"{len(volume_delta(h, PERP_EX, '1h', b, limit=3))} Werte"
+                tried[b] = f"{len(volume_delta(h, PERP_EX, '1h', b, limit=5))} Werte"
             except Exception as exc:  # noqa: BLE001
                 tried[b] = str(exc)[:200]
         out["Versuche"] = tried
@@ -217,8 +219,7 @@ def orderflow(tf: str, bars: int = 500, key: str | None = None, end: int | None 
     try:
         start = (end or int(time.time())) - TF_SECONDS[tf] * (bars + 20)
         buckets = h.allowed("volumeDelta", "bucket")
-        retail = (pick_bucket(buckets, 0, 1e4) if buckets else None) or probe_bucket(h, RETAIL_CANDIDATES, tf)
-        whale = (pick_bucket(buckets, 1e5, 1e7) if buckets else None) or probe_bucket(h, WHALE_CANDIDATES, tf)
+        retail, whale = RETAIL_BUCKET, WHALE_BUCKET
         out = {"buckets": buckets, "retail_bucket": retail, "whale_bucket": whale, "errors": {}}
         series = {}
         for name, ex, b in (("spot", SPOT_EX, "all"), ("perp", PERP_EX, "all"),

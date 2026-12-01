@@ -270,9 +270,7 @@ def cvd_inputs(tf: str = "1h", bars: int = 1500, key: str | None = None, end: in
     end = end or int(time.time())
     start = end - hb.TF_SECONDS[tf] * (bars + 48)
     try:
-        opts = h.allowed("volumeDelta", "bucket")
-        retail = (hb.pick_bucket(opts, 0, 1e4) if opts else None) or hb.probe_bucket(h, hb.RETAIL_CANDIDATES, tf)
-        whale = (hb.pick_bucket(opts, 1e5, 1e7) if opts else None) or hb.probe_bucket(h, hb.WHALE_CANDIDATES, tf)
+        retail, whale = hb.RETAIL_BUCKET, hb.WHALE_BUCKET      # 1,2,3 = 0–10k · 5,6 = 100k–10M
         out = {}
         for name, b, ex in (("vd_all", "all", hb.PERP_EX), ("vd_retail", retail, hb.PERP_EX),
                             ("vd_whale", whale, hb.PERP_EX), ("vd_spot", "all", hb.SPOT_EX)):

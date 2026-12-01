@@ -40,7 +40,7 @@ def test_orderflow_and_heatmap(monkeypatch):
     orig = hb.Hyblock.__init__
     monkeypatch.setattr(hb.Hyblock, "__init__", lambda self, key=None, transport=None, timeout=30: orig(self, "k", t))
     of = hb.orderflow("1h", bars=200)
-    assert of["retail_bucket"] == "0_10k" and of["whale_bucket"] == "100k_10m"
+    assert of["retail_bucket"] == "1,2,3" and of["whale_bucket"] == "5,6"
     f = of["frame"]
     for c in ("cvd_spot", "cvd_perp", "cvd_retail", "cvd_whale", "cvdrsi_spot", "cvdrsi_perp"):
         assert c in f
@@ -72,4 +72,5 @@ def test_probe_bucket(monkeypatch):
             return httpx.Response(200, json={"data": [{"openDate": 1790000000, "volumeDelta": 1.0}]})
         return httpx.Response(400, json={"error": "invalid bucket"})
     h = hb.Hyblock("k", httpx.MockTransport(handler))
-    assert hb.probe_bucket(h, hb.RETAIL_CANDIDATES) == "0-10K"
+    assert hb.probe_bucket(h, ["0_10k", "0-10K"]) == "0-10K"
+    assert hb.RETAIL_BUCKET == "1,2,3" and hb.WHALE_BUCKET == "5,6"
