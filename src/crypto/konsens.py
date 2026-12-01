@@ -405,15 +405,17 @@ WEIGHTS: dict[str, tuple[float, float, int]] = {
     "kapitulation_1h": (1, 0, 12),    # schneller Bounce, Stunden bis 1 Tag
     "orderbuch_1h": (1, 1, 4),        # schwacher Vorteil über Stunden
     "cvd_div_1h": (2, 2, 24),         # stärkstes Modell, 1–3 Tage
-    "liqlevels_1h": (1, 2, 72),       # Rot stark über Tage; Grün nur wenn eingeschaltet
+    "liqlevels_1h": (1, 1, 24),       # Rot (Grün nur wenn eingeschaltet); hält lange an → nur 1 Punkt
 }
-THRESHOLD = 2
+THRESHOLD = 3          # kein Modell allein erreicht 3 Punkte → es braucht immer mindestens zwei Modelle
+MIN_MODELS = 2
 
 
 def konsens_score(series: dict[str, pd.DataFrame], liq_green: bool = False,
                   threshold: float = THRESHOLD) -> pd.DataFrame:
     """Punkte-Konsens: jedes Modell gibt +Gewicht (Long aktiv), −Gewicht (Short aktiv) oder 0.
-    Ein Signal bleibt `hold` Stunden aktiv. Summe ≥ +threshold = grün, ≤ −threshold = rot."""
+    Ein Signal bleibt `hold` Stunden aktiv. Grün: Summe ≥ +threshold UND mind. MIN_MODELS Modelle long;
+    rot spiegelbildlich."""
     frames = {k: v for k, v in series.items() if k in WEIGHTS and v is not None and len(v)}
     if not frames:
         return pd.DataFrame()
@@ -425,6 +427,8 @@ def konsens_score(series: dict[str, pd.DataFrame], liq_green: bool = False,
             if c in f:
                 out[c] = f[c].reindex(idx) if c not in out else out[c].fillna(f[c].reindex(idx))
     out["score"] = 0.0
+    out["n_long"] = 0
+    out["n_short"] = 0
     for k, f in frames.items():
         wl, ws, hold = WEIGHTS[k]
         if k == "liqlevels_1h" and not liq_green:
@@ -435,6 +439,8 @@ def konsens_score(series: dict[str, pd.DataFrame], liq_green: bool = False,
         as_ = ss.rolling(hold, min_periods=1).max()
         out[f"p_{k}"] = wl * al - ws * as_
         out["score"] += out[f"p_{k}"]
-    out["kons_long"] = out["score"] >= threshold
-    out["kons_short"] = out["score"] <= -threshold
+        out["n_long"] += (out[f"p_{k}"] > 0).astype(int)
+        out["n_short"] += (out[f"p_{k}"] < 0).astype(int)
+    out["kons_long"] = (out["score"] >= threshold) & (out["n_long"] >= MIN_MODELS)
+    out["kons_short"] = (out["score"] <= -threshold) & (out["n_short"] >= MIN_MODELS)
     return out

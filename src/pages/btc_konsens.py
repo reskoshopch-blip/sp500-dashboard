@@ -185,9 +185,10 @@ def konsens_view(ctx: dict) -> None:
             f"🔴 KONSENS SHORT · Punkte {last['score']:+g}" if last["kons_short"] else
             f"⚪ Kein Konsens · Punkte {last['score']:+g}")
     (st.success if last["kons_long"] else st.error if last["kons_short"] else st.info)(
-        f"**{head}** (ab ±{ks.THRESHOLD})  \n" + " · ".join(parts))
+        f"**{head}** (ab ±{ks.THRESHOLD} und mind. {ks.MIN_MODELS} Modelle einig)  \n" + " · ".join(parts))
     st.caption("Punkte: Kapitulation +1 (12 h aktiv) · Orderbuch ±1 (4 h) · CVD-Divergenz ±2 (24 h) · "
-               "Liquidation-Levels rot −2 / grün +1 nur wenn eingeschaltet (72 h). Neutral = 0.")
+               "Liquidation-Levels rot −1 / grün +1 nur wenn eingeschaltet (24 h). Neutral = 0. "
+               "Kein Modell erreicht allein ±3 – es braucht immer mindestens zwei.")
     span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=1, horizontal=True, key="ks_span_k")
     view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
     plot(konsens_chart(view, theme_mode()), key="ks_kons_chart")
@@ -222,16 +223,22 @@ def konsens_chart(d: pd.DataFrame, mode: str) -> go.Figure:
             shapes.append(dict(type="rect", xref="x", yref="paper", x0=g.index[0] - pd.Timedelta(minutes=30),
                                x1=g.index[-1] + pd.Timedelta(minutes=30), y0=0, y1=1, fillcolor=c, opacity=0.22,
                                line_width=0, layer="below"))
-    sc = d["score"].fillna(0)
-    fig.add_trace(go.Bar(x=d.index, y=sc, name="Konsens-Punkte",
-                         marker_color=[GREEN if v >= ks.THRESHOLD else RED if v <= -ks.THRESHOLD else "#8a8a8a"
-                                       for v in sc]), row=2, col=1)
+    colors = {"kapitulation_1h": "#26d9b0", "orderbuch_1h": "#8fa3d6", "cvd_div_1h": "#fab219",
+              "liqlevels_1h": "#ef5350"}
+    names = {m.key: m.name.split(" (")[0] for m in ks.MODELS}
+    for k in ks.WEIGHTS:                                     # gestapelt: wer liefert die Punkte?
+        if f"p_{k}" in d:
+            fig.add_trace(go.Bar(x=d.index, y=d[f"p_{k}"].fillna(0), name=names.get(k, k),
+                                 marker_color=colors.get(k, "#8a8a8a")), row=2, col=1)
+    fig.add_trace(go.Scatter(x=d.index, y=d["score"], name="Summe", line=dict(color="#ffffff", width=1)),
+                  row=2, col=1)
     for y in (ks.THRESHOLD, -ks.THRESHOLD):
         fig.add_hline(y=y, line=dict(color=GREEN if y > 0 else RED, dash="dash", width=1), row=2, col=1)
     fig.update_yaxes(title_text="Punkte", row=2, col=1)
     fig.update_xaxes(rangeslider_visible=False)
     base_layout(fig, mode, "BTC 1h – Konsens: grün = Long, rot = Short", height=620)
-    fig.update_layout(legend=dict(orientation="h", y=-0.08), bargap=0, shapes=list(fig.layout.shapes) + shapes)
+    fig.update_layout(legend=dict(orientation="h", y=-0.08), bargap=0, barmode="relative",
+                      shapes=list(fig.layout.shapes) + shapes)
     return fig
 
 
