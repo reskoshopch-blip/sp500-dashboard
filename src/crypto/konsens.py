@@ -268,11 +268,12 @@ def cvd_inputs(tf: str = "1h", bars: int = 1500, key: str | None = None, end: in
         retail = (hb.pick_bucket(opts, 0, 1e4) if opts else None) or hb.probe_bucket(h, hb.RETAIL_CANDIDATES, tf)
         whale = (hb.pick_bucket(opts, 1e5, 1e7) if opts else None) or hb.probe_bucket(h, hb.WHALE_CANDIDATES, tf)
         out = {}
-        for name, b in (("vd_all", "all"), ("vd_retail", retail), ("vd_whale", whale)):
+        for name, b, ex in (("vd_all", "all", hb.PERP_EX), ("vd_retail", retail, hb.PERP_EX),
+                            ("vd_whale", whale, hb.PERP_EX), ("vd_spot", "all", hb.SPOT_EX)):
             if not b:
                 continue
             try:
-                d = _paged(h, "volumeDelta", tf, start, end, exchange=hb.PERP_EX, bucket=b, advanceFilter="none")
+                d = _paged(h, "volumeDelta", tf, start, end, exchange=ex, bucket=b, advanceFilter="none")
                 v = _num(d, ("volumeDelta", "delta", "value"))
                 if v is not None:
                     out[name] = v
@@ -292,11 +293,14 @@ def anchored(s: pd.Series) -> pd.Series:
 
 
 def cvd_divergenz(df: pd.DataFrame, close: pd.Series, low: pd.Series, high: pd.Series,
-                  thr: float = 0.02, win: int = 24, swing: int = 48) -> pd.DataFrame:
+                  thr: float = 0.02, win: int = 24, swing: int = 48, rsi_len: int = 14,
+                  rsi_hi: float = 70, rsi_lo: float = 30) -> pd.DataFrame:
     """Modell 3 (1h) – drei Lesarten der CVD-Divergenz:
     A (zählt im Konsens, Hyblock-getestet): Kurs 24 h ≤ −thr & Wal-CVD 24 h > 0 → Long; Kurs ≥ +thr & Wal-CVD < 0 → Short.
     B Swing-Divergenz: Kurs macht neues 48-h-Tief, Wal-CVD 24 h aber kein neues Tief (höheres Tief) → Long; spiegelbildlich Short.
-    C Wale gegen Kleine: Wale kaufen, Kleine verkaufen (24 h) → Long; umgekehrt Short (ohne Kursbedingung kein Vorteil)."""
+    C Wale gegen Kleine: Wale kaufen, Kleine verkaufen (24 h) → Long; umgekehrt Short (ohne Kursbedingung kein Vorteil).
+    D CVD-RSI-Divergenz: RSI(14) des kumulierten CVD (alle Grössen) – Spot > 70 & Gesamt (Spot+Perp) < 30 → Short;
+      Spot < 30 & Gesamt > 70 → Long."""
     d = df.copy()
     w = d["vd_whale"] if "vd_whale" in d else d["vd_all"]
     d["whale24"] = w.rolling(win, min_periods=win).sum()
@@ -318,6 +322,11 @@ def cvd_divergenz(df: pd.DataFrame, close: pd.Series, low: pd.Series, high: pd.S
     if "retail24" in d:
         d["wr_long"] = (d["whale24"] > 0) & (d["retail24"] < 0)
         d["wr_short"] = (d["whale24"] < 0) & (d["retail24"] > 0)
+    if "vd_spot" in d:   # D: CVD-RSI-Divergenz wie Hyblock «Cumulative CVD RSI 14» (alle Ordergrössen)
+        d["rsi_spot"] = hb.rsi(d["vd_spot"].fillna(0).cumsum(), rsi_len)
+        d["rsi_all"] = hb.rsi((d["vd_spot"].fillna(0) + d["vd_all"].fillna(0)).cumsum(), rsi_len)
+        d["rd_short"] = (d["rsi_spot"] > rsi_hi) & (d["rsi_all"] < rsi_lo)   # Spot kauft, Gesamtmarkt (Perps) verkauft
+        d["rd_long"] = (d["rsi_spot"] < rsi_lo) & (d["rsi_all"] > rsi_hi)    # Spot verkauft, Gesamtmarkt kauft
     return d
 
 

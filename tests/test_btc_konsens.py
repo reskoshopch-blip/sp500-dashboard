@@ -128,7 +128,7 @@ def test_cvd_inputs_fallback(monkeypatch):
     monkeypatch.setattr(ks.hb.Hyblock, "close", lambda self: None)
     monkeypatch.setattr(ks, "_paged", lambda h, path, tf, s, e, **p: pd.DataFrame({"volumeDelta": [1, 2, 3]}, index=idx))
     d = ks.cvd_inputs("1h", 3, key="x", end=1_800_000_000)
-    assert list(d.columns) == ["vd_all"] and d.attrs["fallback"]
+    assert list(d.columns) == ["vd_all", "vd_spot"] and d.attrs["fallback"]
 
 
 def test_orderbuch_tag_thresholds():
@@ -270,3 +270,20 @@ def test_umr_model_signals_on_change():
     assert d["sig_long"].iloc[60] and d["sig_short"].iloc[90]
     assert d["sig_long"].sum() == 1 and d["sig_short"].sum() == 1
     assert "umr_1h" in ks.WEIGHTS
+
+
+def test_cvd_rsi_divergence_variant_d():
+    import numpy as np
+    import pandas as pd
+    from src.crypto import konsens as ks
+    n = 120
+    idx = pd.date_range("2026-01-01", periods=n, freq="h", tz="UTC")
+    rng = np.random.default_rng(1)
+    df = pd.DataFrame({"vd_all": rng.normal(0, 1, n), "vd_whale": rng.normal(0, 1, n),
+                       "vd_spot": rng.normal(0, 1, n)}, index=idx)
+    df.iloc[80:100, df.columns.get_loc("vd_spot")] = 5.0      # Spot kauft stark
+    df.iloc[80:100, df.columns.get_loc("vd_all")] = -20.0     # Perps verkaufen viel stärker → Gesamt fällt
+    close = pd.Series(100.0, index=idx)
+    d = ks.cvd_divergenz(df, close, close, close)
+    assert d["rd_short"].iloc[85:100].any() and not d["rd_long"].iloc[85:100].any()
+    assert d["rsi_spot"].iloc[95] > 70 and d["rsi_all"].iloc[95] < 30
