@@ -67,6 +67,13 @@ MODELS: list[Model] = [
           "höher). GRÜN (1458 Std.): 1 Tag danach 53 % höher, aber Ø −0,10 %, nach 7 Tagen Ø −1,1 %; nur Short-Level-"
           "Grösse > 95. Perz.: 7 Tage nur 42 % höher, Ø −1,6 % → in diesen 2 Jahren KEIN Long-Vorteil (viele Shorts "
           "entstanden meist im Abwärtstrend). Grün zählt im Konsens nur, wenn du es einschaltest."),
+    Model("umr_1h", "1h", "Momentum-Regime (UMR v2.3)", "Beide",
+          "Dein TradingView-Indikator «Universal Momentum Regime Detector v2.3», 1:1 nachgebaut: Regime kippt nur bei "
+          "hoher Dynamik (True Range > 1,5 × Ø der letzten 20 Kerzen) und einer Richtungskerze gegen das aktuelle Regime. "
+          "Kippt auf Grün = Long, kippt auf Rot = Short (gelbe Kerze = Wechsel).",
+          "Noch kein 2-Jahres-Test: Hyblock kann den Indikator nicht berechnen und lange Binance-Kerzen sind von hier aus "
+          "nicht abrufbar. Test-Tabelle unten mit den geladenen ~100 Tagen. Früherer Test auf der alten Seite: als "
+          "Einstieg zusammen mit einem Liquiditäts-Sweep Long +0,27 R, Short mit Trendfilter +0,41 R je Trade (2R-Ziel)."),
     Model("orderbuch_1d", "1d", "Orderbuch Tages-Ratio (Spot 0–10 %)", "Beide",
           "Bid/Ask-Ratio Binance Spot (0–10 % Tiefe), Tageskerze. Dein Filter: > +0,6 = starkes Long, < −0,45 = starkes "
           "Short. Gezählt wird ab > +0,4 (Long) bzw. < −0,2 (Short) – nur dort gibt es genug Fälle für einen Test.",
@@ -412,7 +419,8 @@ WEIGHTS: dict[str, tuple[float, float, int]] = {
     "kapitulation_1h": (1, 0, 12),    # schneller Bounce, Stunden bis 1 Tag
     "orderbuch_1h": (1, 1, 4),        # schwacher Vorteil über Stunden
     "cvd_div_1h": (2, 2, 24),         # stärkstes Modell, 1–3 Tage
-    "liqlevels_1h": (1, 1, 24),       # Rot (Grün nur wenn eingeschaltet); hält lange an → nur 1 Punkt
+    "liqlevels_1h": (1, 1, 24),
+    "umr_1h": (1, 1, 12),             # Regime-Wechsel; noch ohne Langzeit-Test → 1 Punkt       # Rot (Grün nur wenn eingeschaltet); hält lange an → nur 1 Punkt
 }
 EPISODIC = {"liqlevels_1h": 12}   # neue Phase erst nach 12 Std. ohne Signal
 THRESHOLD = 3          # kein Modell allein erreicht 3 Punkte → es braucht immer mindestens zwei Modelle
@@ -459,3 +467,15 @@ def konsens_score(series: dict[str, pd.DataFrame], liq_green: bool = False,
     out["kons_long"] = (out["score"] >= threshold) & (out["n_long"] >= MIN_MODELS)
     out["kons_short"] = (out["score"] <= -threshold) & (out["n_short"] >= MIN_MODELS)
     return out
+
+
+def umr(px: pd.DataFrame) -> pd.DataFrame:
+    """Modell 5 (1h): Universal Momentum Regime. px braucht open/high/low/close."""
+    from src.crypto.mtf_prob import momentum_regime
+    d = px.copy()
+    reg, ch = momentum_regime(d)
+    d["regime"], d["change"] = reg, ch
+    d["sig_long"] = ch & (reg == 1)
+    d["sig_short"] = ch & (reg == -1)
+    d["regime_age"] = reg.groupby((reg != reg.shift()).cumsum()).cumcount()
+    return d

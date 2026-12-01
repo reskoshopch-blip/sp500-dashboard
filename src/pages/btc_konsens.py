@@ -158,6 +158,9 @@ def timeframe_tab(tf: str) -> None:
         elif m.key == "liqlevels_1h":
             st.divider()
             votes.append(liqlevel_view(m, ctx))
+        elif m.key == "umr_1h":
+            st.divider()
+            votes.append(umr_view(m, ctx))
         elif m.key == "orderbuch_1d":
             votes.append(orderbuch_day_view(m))
     if cons_box is not None:
@@ -187,7 +190,8 @@ def konsens_view(ctx: dict) -> None:
     (st.success if last["kons_long"] else st.error if last["kons_short"] else st.info)(
         f"**{head}** (ab ±{ks.THRESHOLD} und mind. {ks.MIN_MODELS} Modelle einig)  \n" + " · ".join(parts))
     st.caption("Punkte: Kapitulation +1 (12 h aktiv) · Orderbuch ±1 (4 h) · CVD-Divergenz ±2 (24 h) · "
-               "Liquidation-Levels rot −1 / grün +1 nur wenn eingeschaltet (24 h ab Beginn einer Phase). Neutral = 0. "
+               "Liquidation-Levels rot −1 / grün +1 nur wenn eingeschaltet (24 h ab Beginn einer Phase) · "
+               "Momentum-Regime ±1 beim Wechsel (12 h). Neutral = 0. "
                "Kein Modell erreicht allein ±3 – es braucht immer mindestens zwei.")
     span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=1, horizontal=True, key="ks_span_k")
     view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
@@ -224,7 +228,7 @@ def konsens_chart(d: pd.DataFrame, mode: str) -> go.Figure:
                                x1=g.index[-1] + pd.Timedelta(minutes=30), y0=0, y1=1, fillcolor=c, opacity=0.22,
                                line_width=0, layer="below"))
     colors = {"kapitulation_1h": "#26d9b0", "orderbuch_1h": "#8fa3d6", "cvd_div_1h": "#fab219",
-              "liqlevels_1h": "#ef5350"}
+              "liqlevels_1h": "#ef5350", "umr_1h": "#c77dff"}
     names = {m.key: m.name.split(" (")[0] for m in ks.MODELS}
     for k in ks.WEIGHTS:                                     # gestapelt: wer liefert die Punkte?
         if f"p_{k}" in d:
@@ -605,6 +609,85 @@ def liq_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) ->
     fig.update_xaxes(rangeslider_visible=False)
     base_layout(fig, mode, "BTC 1h – rot = stark überlongt (Short), grün = stark übershortet (Long), eine Phase = ein Balken", height=820)
     fig.update_layout(legend=dict(orientation="h", y=-0.06), bargap=0, shapes=list(fig.layout.shapes) + shapes)
+    return fig
+
+
+def umr_view(m: ks.Model, ctx: dict) -> int | None:
+    st.subheader(f"Modell 5 · {m.name}")
+    st.caption(m.rule)
+    replay, cut, show_future = ctx["replay"], ctx["cut"], ctx["future"]
+    bucket = int(time.time() // 300)
+    with st.spinner("Lade Kerzen …"):
+        if replay:
+            end_s = min(int(cut.timestamp()) + 72 * 3600, int(time.time()))
+            kl, e1 = _klines_end("1h", 100, end_s * 1000)
+        else:
+            kl, e1 = _klines("1h", 100, bucket)
+    if e1 or kl is None or kl.empty:
+        st.error(f"Binance-Kurse nicht abrufbar: {e1}")
+        return None
+    px = kl.copy()
+    px["ts"] = pd.to_datetime(px["ts"], utc=True)
+    d = ks.umr(px.set_index("ts")[["open", "high", "low", "close"]])
+    full, future = d, pd.DataFrame()
+    if replay:
+        future, d = d[d.index > cut], d[d.index <= cut]
+        if d.empty:
+            st.warning("Für diesen Zeitpunkt gibt es keine Daten.")
+            return None
+    last = d.iloc[-1]
+    fresh = d["change"].tail(12).any()
+    vote = (1 if last["regime"] == 1 else -1) if fresh and last["regime"] != 0 else None
+    txt = {1: "🟢 Regime GRÜN", -1: "🔴 Regime ROT", 0: "⚪ Noch kein Regime"}[int(last["regime"])]
+    age = int(last["regime_age"])
+    box = st.success if last["regime"] == 1 else st.error if last["regime"] == -1 else st.info
+    box(f"**{txt}** seit {age} Std." + (" · **frischer Wechsel → zählt im Konsens**" if vote else
+                                         " · zählt erst wieder beim nächsten Wechsel"))
+    span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=1, horizontal=True, key="ks_span5")
+    view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
+    plot(umr_chart(view, theme_mode(), future.head(48) if (replay and show_future) else None), key="ks_umr_chart")
+    st.markdown("##### Test")
+    st.caption(m.tested)
+    rows = []
+    for col, side, nm in (("sig_long", "Long", "🟢 kippt auf Grün"), ("sig_short", "Short", "🔴 kippt auf Rot")):
+        for r in ks.evaluate(d[col], d["close"], d["high"], d["low"], horizons=(4, 12, 24), side=side):
+            rows.append({"Wechsel": nm, "Richtung": side, **r})
+    ev = pd.DataFrame(rows)
+    st.caption(f"Mit den geladenen Daten ({len(d)} Std. ≈ {len(d) / 24:.0f} Tage).")
+    st.dataframe(ev, hide_index=True, width="stretch", key="ks_umr_ev",
+                 column_config={k: PCT for k in ev.columns if k not in ("Wechsel", "Richtung", "Horizont", "Signale")})
+    if replay:
+        signal_table(full, d, cut, show_future, "sig_long", "Long", "ks_t8")
+        signal_table(full, d, cut, show_future, "sig_short", "Short", "ks_t9")
+    ctx.setdefault("series", {})[m.key] = d
+    return vote
+
+
+def umr_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -> go.Figure:
+    """Kerzen eingefärbt wie im TradingView-Indikator: grün/rot nach Regime, gelb beim Wechsel."""
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.8, 0.2])
+    groups = (("Regime grün", (d["regime"] == 1) & ~d["change"], "#26a69a"),
+              ("Regime rot", (d["regime"] == -1) & ~d["change"], "#ef5350"),
+              ("Wechsel", d["change"], "#fab219"),
+              ("kein Regime", d["regime"] == 0, "#8a8a8a"))
+    for nm, mask, col in groups:
+        x = d.where(mask)
+        if not mask.any():
+            continue
+        fig.add_trace(go.Candlestick(x=d.index, open=x["open"], high=x["high"], low=x["low"], close=x["close"],
+                                     name=nm, increasing=dict(line=dict(color=col), fillcolor=col),
+                                     decreasing=dict(line=dict(color=col), fillcolor=col)), row=1, col=1)
+    fig.add_trace(go.Scatter(x=d.index, y=d["regime"], name="Regime", line=dict(color="#c77dff", shape="hv")),
+                  row=2, col=1)
+    fig.update_yaxes(title_text="Regime", range=[-1.3, 1.3], tickvals=[-1, 0, 1], row=2, col=1)
+    if future is not None and len(future):
+        fig.add_trace(go.Candlestick(x=future.index, open=future["open"], high=future["high"], low=future["low"],
+                                     close=future["close"], name="danach (Zukunft)", opacity=0.45,
+                                     increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"), row=1, col=1)
+        fig.add_vline(x=d.index[-1], line=dict(color="#fab219", width=2, dash="dash"))
+    fig.update_xaxes(rangeslider_visible=False)
+    base_layout(fig, mode, "BTC 1h – Universal Momentum Regime: grün/rot = Regime, gelb = Wechsel", height=640)
+    fig.update_layout(legend=dict(orientation="h", y=-0.08))
     return fig
 
 

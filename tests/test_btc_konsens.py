@@ -251,3 +251,22 @@ def test_konsens_liq_counts_only_phase_start():
     liq.loc[idx[10:150], "sig_short"] = True                     # 140 Std. dauerhaft überlongt
     d = ks.konsens_score({"liqlevels_1h": liq})
     assert d.loc[idx[20], "score"] == -1 and d.loc[idx[33], "score"] == -1 and d.loc[idx[34], "score"] == 0
+
+
+def test_umr_model_signals_on_change():
+    import numpy as np
+    import pandas as pd
+    from src.crypto import konsens as ks
+    n = 120
+    idx = pd.date_range("2026-01-01", periods=n, freq="h", tz="UTC")
+    c = np.full(n, 100.0)
+    o = c.copy()
+    c[60], o[60] = 105.0, 100.0           # grosse grüne Kerze → Regime grün
+    c[61:], o[61:] = 105.0, 105.0
+    c[90], o[90] = 99.0, 105.0            # grosse rote Kerze → Regime rot
+    c[91:], o[91:] = 99.0, 99.0
+    px = pd.DataFrame({"open": o, "close": c, "high": np.maximum(o, c) + 0.1, "low": np.minimum(o, c) - 0.1}, index=idx)
+    d = ks.umr(px)
+    assert d["sig_long"].iloc[60] and d["sig_short"].iloc[90]
+    assert d["sig_long"].sum() == 1 and d["sig_short"].sum() == 1
+    assert "umr_1h" in ks.WEIGHTS
