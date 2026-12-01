@@ -353,3 +353,39 @@ def summary(results: dict[str, dict]) -> tuple[str, str]:
 
 def load(tf: TF) -> pd.DataFrame:
     return fetch_klines("BTCUSDT", days=tf.days, interval=tf.key)
+
+
+def signal_outcomes(full: pd.DataFrame, past: pd.DataFrame, horizon: int, view_bars: int) -> pd.DataFrame:
+    """Alle Setups im sichtbaren Ausschnitt (nur Vergangenheit) mit ihrem Ergebnis nach `horizon` Kerzen.
+    Das Ergebnis stammt aus den späteren Kerzen in `full` – im Replay ist das «die Zukunft» von damals."""
+    st_ = setups(past).tail(view_bars)
+    c = full.set_index("ts")["close"]
+    hi = full.set_index("ts")["high"]
+    lo = full.set_index("ts")["low"]
+    pos = {t: i for i, t in enumerate(c.index)}
+    rows = []
+    for ts, row in st_.iterrows():
+        keys = [k for k in SETUPS if row[k]]
+        if not keys:
+            continue
+        t0 = past.loc[ts, "ts"]
+        i = pos.get(t0)
+        if i is None:
+            continue
+        k = next((x for x in keys if x.endswith("aplus")), keys[0])
+        side = SETUPS[k][0]
+        sign = -1 if side == "Short" else 1
+        j = i + horizon
+        if j < len(c):
+            ret = (c.iloc[j] / c.iloc[i] - 1) * sign
+            seg_hi, seg_lo = hi.iloc[i + 1:j + 1].max(), lo.iloc[i + 1:j + 1].min()
+            best = (seg_lo / c.iloc[i] - 1) * -1 if side == "Short" else seg_hi / c.iloc[i] - 1
+            worst = (seg_hi / c.iloc[i] - 1) if side == "Short" else -(seg_lo / c.iloc[i] - 1)
+            res = "✅" if ret > 0 else "❌"
+        else:
+            ret = best = worst = np.nan
+            res = "⏳ offen"
+        rows.append({"Zeit": t0, "Richtung": ("🔴 " if side == "Short" else "🟢 ") + side,
+                     "Setup": SETUPS[k][1], "Kurs": float(c.iloc[i]), "Ergebnis": res,
+                     "Nach Horizont": ret, "Beste Bewegung": best, "Schlimmste Gegenbewegung": worst})
+    return pd.DataFrame(rows)

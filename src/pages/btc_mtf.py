@@ -122,7 +122,7 @@ def _liquidity(fig: go.Figure, d: pd.DataFrame, liq: dict, mode: str) -> None:
                           y1=w["bin"] * 1.0005, fillcolor=col, opacity=0.8, line_width=0, row=1, col=1)
 
 
-def _chart(r: dict, mode: str, liq: dict | None = None) -> go.Figure:
+def _chart(r: dict, mode: str, liq: dict | None = None, future: pd.DataFrame | None = None) -> go.Figure:
     tf = r["tf"]
     d = r["frame"].tail(tf.view_bars).reset_index(drop=True)
     p = PALETTE[mode]
@@ -187,6 +187,11 @@ def _chart(r: dict, mode: str, liq: dict | None = None) -> go.Figure:
         fig.add_hline(y=y, line=dict(color=c, dash="dot", width=1), row=4, col=1)
     if liq:
         _liquidity(fig, d, liq, mode)
+    if future is not None and len(future):
+        fig.add_trace(go.Candlestick(x=future["ts"], open=future["open"], high=future["high"], low=future["low"],
+                                     close=future["close"], name="danach (Zukunft)", opacity=0.45,
+                                     increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"), row=1, col=1)
+        fig.add_vline(x=d["ts"].iloc[-1], line=dict(color="#fab219", width=2, dash="dash"))
     base_layout(fig, mode, f"BTCUSDT {tf.label} – Dreiecke = Setups (gross = A+), Hintergrund = Modell", height=860)
     fig.update_layout(xaxis_rangeslider_visible=False, showlegend=True)
     fig.update_yaxes(title_text="Preis $", row=1, col=1)
@@ -307,6 +312,147 @@ def orderflow_section(tf_key: str, r: dict | None, mode: str, has_hb: bool) -> N
                    "konnten nicht zugeordnet werden.")
 
 
+@st.cache_data(ttl=3600, max_entries=30, show_spinner=False)
+def _replay_data(tf_key: str, end_ms: int, fut_bars: int) -> pd.DataFrame:
+    tf = mp.TFS[tf_key]
+    bar_ms = hb.TF_SECONDS[tf_key] * 1000
+    now_ms = int(time.time() * 1000)
+    stop = min(end_ms + fut_bars * bar_ms, now_ms)
+    from src.crypto.btc_signal import fetch_klines
+    days = tf.days + (stop - end_ms) / 86_400_000
+    return fetch_klines("BTCUSDT", days=int(np.ceil(days)) + 1, interval=tf_key, now_ms=stop)
+
+
+@st.cache_data(ttl=3600, max_entries=20, show_spinner=False)
+def _replay_heat(lookback: str, ts: int):
+    return _guard(hb.liquidation_heatmap, lookback, None, ts)
+
+
+@st.cache_data(ttl=3600, max_entries=20, show_spinner=False)
+def _replay_flow(tf_key: str, end_s: int):
+    return _guard(hb.orderflow, tf_key, 500, None, end_s)
+
+
+def _rp_shift(delta: pd.Timedelta) -> None:
+    cur = pd.Timestamp.combine(st.session_state["rp_date"], st.session_state["rp_time"])
+    new = min(cur + delta, pd.Timestamp.now(tz="Europe/Zurich").tz_localize(None))
+    st.session_state["rp_date"], st.session_state["rp_time"] = new.date(), new.time().replace(second=0, microsecond=0)
+
+
+def replay_controls(sel: str) -> pd.Timestamp:
+    if "rp_date" not in st.session_state:
+        t0 = (pd.Timestamp.now(tz="Europe/Zurich") - pd.Timedelta(days=1)).tz_localize(None).floor("h")
+        st.session_state["rp_date"], st.session_state["rp_time"] = t0.date(), t0.time()
+    bar = pd.Timedelta(seconds=hb.TF_SECONDS[sel])
+    c = st.columns([2, 2, 1, 1, 1, 1])
+    c[0].date_input("Datum", key="rp_date", max_value=pd.Timestamp.now(tz="Europe/Zurich").date(),
+                    min_value=(pd.Timestamp.now() - pd.Timedelta(days=1000)).date())
+    c[1].time_input("Uhrzeit (Zürich)", key="rp_time", step=300)
+    c[2].button("◀◀", on_click=_rp_shift, args=(-pd.Timedelta(days=1),), help="1 Tag zurück", width="stretch")
+    c[3].button("◀", on_click=_rp_shift, args=(-bar * 4,), help="4 Kerzen zurück", width="stretch")
+    c[4].button("▶", on_click=_rp_shift, args=(bar * 4,), help="4 Kerzen vor", width="stretch")
+    c[5].button("▶▶", on_click=_rp_shift, args=(pd.Timedelta(days=1),), help="1 Tag vor", width="stretch")
+    end = pd.Timestamp.combine(st.session_state["rp_date"], st.session_state["rp_time"]).tz_localize("Europe/Zurich")
+    return end.tz_convert("UTC")
+
+
+def replay_view(sel: str, mode: str, show: list, has_hb: bool, end: pd.Timestamp, show_future: bool) -> None:
+    tf = mp.TFS[sel]
+    fut_n = max(tf.horizon, tf.view_bars // 3)
+    bar_ms = hb.TF_SECONDS[sel] * 1000
+    end_ms = int(end.value // 1_000_000) // bar_ms * bar_ms
+    with st.spinner("Lade Vergangenheit …"):
+        try:
+            full = _replay_data(sel, end_ms, fut_n)
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"Binance-Daten nicht abrufbar: {exc}")
+            return
+    full = full.assign(closed=True).reset_index(drop=True)
+    cut = pd.Timestamp(end_ms, unit="ms", tz="UTC")
+    past = full[full["ts"] <= cut].reset_index(drop=True)
+    future = full[full["ts"] > cut].head(fut_n)
+    if len(past) < 300:
+        st.warning("Zu wenig Kerzen vor diesem Zeitpunkt.")
+        return
+    r = mp.analyze(past, tf)
+    last = r["last"]
+    price = float(last["close"])
+    act = r["active"]
+    stats = {x["key"]: x for x in r["setup_stats"]}
+    longs = [mp.SETUPS[k][1] for k in act if mp.SETUPS[k][0] == "Long"]
+    shorts = [mp.SETUPS[k][1] for k in act if mp.SETUPS[k][0] == "Short"]
+    when = cut.tz_convert("Europe/Zurich")
+    sig_txt = ("🟢 **LONG-Signal:** " + "; ".join(longs) if longs else "") + \
+              ("  \n" if longs and shorts else "") + ("🔴 **SHORT-Signal:** " + "; ".join(shorts) if shorts else "")
+    box = st.success if longs and not shorts else st.error if shorts and not longs else st.info
+    ev_ok = r["eval"]["edge"]
+    box(f"**Stand {when:%d.%m.%Y %H:%M} · BTC {price:,.0f} $ · {tf.label}**  \n".replace(",", "'")
+        + (sig_txt if sig_txt else "⚪ Kein Long- oder Short-Setup in den letzten 3 Kerzen.")
+        + f"  \nModell: {r['label']} ({_pct(r['prob'])}" + ("" if ev_ok else ", ohne verlässlichen Vorteil")
+        + f") · Trend {({1: 'aufwärts', -1: 'abwärts'}).get(int(last['regime']), 'seitwärts')}")
+    if len(future) >= tf.horizon:
+        after = float(future["close"].iloc[tf.horizon - 1])
+        mx, mn = float(future["high"].head(tf.horizon).max()), float(future["low"].head(tf.horizon).min())
+        ch = after / price - 1
+        verdict = ""
+        if longs and not shorts:
+            verdict = " → Long hätte " + ("✅ funktioniert" if ch > 0 else "❌ nicht funktioniert")
+        elif shorts and not longs:
+            verdict = " → Short hätte " + ("✅ funktioniert" if ch < 0 else "❌ nicht funktioniert")
+        st.markdown(f"**Was danach passierte ({tf.horizon_label}):** {ch:+.2%} auf "
+                    + f"{after:,.0f} $".replace(",", "'")
+                    + f" · höchster Punkt {mx / price - 1:+.2%} · tiefster {mn / price - 1:+.2%}{verdict}")
+    elif not future.empty:
+        st.caption("Der Horizont ist noch nicht abgelaufen – Ergebnis offen.")
+    view = r["frame"].tail(tf.view_bars).reset_index(drop=True)
+    liq, notes = {}, []
+    if "Offene Hochs/Tiefs" in show:
+        liq["pools"] = hb.liquidity_pools(view)
+    if "Liquidations-Heatmap" in show and has_hb:
+        lb = {"5m": "12h", "15m": "1d", "1h": "7d", "4h": "1m", "1d": "1y"}.get(sel, "7d")
+        liq["heat"], e = _replay_heat(lb, end_ms // 1000)
+        if e:
+            notes.append(f"Heatmap: {e}")
+    if "Orderbuch-Wände" in show:
+        notes.append("Orderbuch-Wände gibt es nur live (Binance speichert keine Historie).")
+    plot(_chart(r, mode, liq, future if show_future else None), key="mtf_replay_chart")
+    st.caption("Gelbe Linie = gewählter Zeitpunkt. Alles links davon (Modell, Setups, Liquidität) kennt nur die "
+               "Vergangenheit; graue Kerzen rechts = was danach kam." + (" · " + " · ".join(notes) if notes else ""))
+    st.markdown("##### Long- und Short-Signale im Ausschnitt – und was daraus wurde")
+    out = mp.signal_outcomes(full, r["frame"], tf.horizon, tf.view_bars)
+    if out.empty:
+        st.caption("Keine Setups im sichtbaren Ausschnitt.")
+    else:
+        if not show_future:   # Ergebnisse, die erst nach dem gewählten Zeitpunkt feststanden, verdecken
+            hidden = pd.to_datetime(out["Zeit"]) + pd.Timedelta(seconds=hb.TF_SECONDS[sel] * tf.horizon) > cut
+            out.loc[hidden, "Ergebnis"] = "🙈 verdeckt"
+            out.loc[hidden, ["Nach Horizont", "Beste Bewegung", "Schlimmste Gegenbewegung"]] = np.nan
+        out["Zeit"] = pd.to_datetime(out["Zeit"]).dt.tz_convert("Europe/Zurich").dt.strftime("%d.%m. %H:%M")
+        done = out[out["Ergebnis"].isin(["✅", "❌"])]
+        if len(done):
+            for side in ("Long", "Short"):
+                m = done["Richtung"].str.contains(side)
+                if m.any():
+                    st.caption(f"{side}: {int((done.loc[m, 'Ergebnis'] == '✅').sum())} von {int(m.sum())} lagen nach "
+                               f"{tf.horizon_label} richtig · Ø {done.loc[m, 'Nach Horizont'].mean():+.2%}")
+        pct = st.column_config.NumberColumn(format="percent")
+        st.dataframe(out.iloc[::-1], hide_index=True, width="stretch",
+                     column_config={"Nach Horizont": pct, "Beste Bewegung": pct, "Schlimmste Gegenbewegung": pct,
+                                    "Kurs": st.column_config.NumberColumn(format="%.0f")})
+    if has_hb:
+        st.markdown("##### Orderflow zu diesem Zeitpunkt")
+        of, err = _replay_flow(sel, end_ms // 1000)
+        if err or not of or of.get("frame") is None or of["frame"].empty:
+            st.caption(f"Hyblock-Orderflow nicht abrufbar: {err or (of or {}).get('errors')}")
+        else:
+            df = of["frame"]
+            if {"cvdrsi_spot", "cvdrsi_perp"} <= set(df):
+                l_ = df.iloc[-1]
+                div = bool(((df["cvdrsi_spot"] > 70) & (df["cvdrsi_perp"] < 30)).tail(3).any())
+                st.markdown(f"CVD-RSI Spot **{l_['cvdrsi_spot']:.0f}** · Futures **{l_['cvdrsi_perp']:.0f}** · "
+                            f"CVD-Divergenz-Short: **{'🔴 aktiv' if div else 'nein'}**")
+
+
 def page() -> None:
     st.title("BTC Multi-Timeframe")
     st.caption("Wahrscheinlichkeit, dass BTC nach dem jeweiligen Horizont höher steht – geschätzt aus 27 Indikatoren "
@@ -320,6 +466,14 @@ def page() -> None:
     show = st.pills("Liquidität einzeichnen", ["Offene Hochs/Tiefs", "Orderbuch-Wände", "Liquidations-Heatmap"],
                     selection_mode="multi", default=["Offene Hochs/Tiefs", "Orderbuch-Wände"]
                     + (["Liquidations-Heatmap"] if has_hb else []), key="mtf_liq") or []
+    replay = st.toggle("⏪ Zurück in die Vergangenheit (Replay)", key="mtf_replay",
+                       help="Chart, Setups, Modell und Liquidität so anzeigen, wie sie zu einem früheren Zeitpunkt "
+                            "aussahen – und sehen, ob ein Long- oder Short-Signal funktioniert hätte.")
+    if replay:
+        end = replay_controls(sel)
+        show_future = st.checkbox("Zeigen, was danach passierte", value=True, key="rp_future")
+        replay_view(sel, mode, show, has_hb, end, show_future)
+        return
 
     @st.fragment(run_every="60s")
     def live() -> None:

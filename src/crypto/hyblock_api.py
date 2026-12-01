@@ -138,19 +138,19 @@ def rsi(s: pd.Series, n: int = 14) -> pd.Series:
 
 # ── Daten ──
 def volume_delta(h: Hyblock, exchange: str, tf: str, bucket: str = "all", limit: int = 1000,
-                 start: int | None = None) -> pd.Series:
+                 start: int | None = None, end: int | None = None) -> pd.Series:
     js = h.get("volumeDelta", coin="BTC", exchange=exchange, timeframe=tf, bucket=bucket, limit=limit,
-               sort="asc", startTime=start, advanceFilter="none")
+               sort="asc", startTime=start, endTime=end, advanceFilter="none")
     d = _frame(js)
     col = next((c for c in ("volumeDelta", "delta", "value") if c in d), None)
     return d[col].astype(float).rename(f"{exchange}:{bucket}") if col else pd.Series(dtype=float)
 
 
-def orderflow(tf: str, bars: int = 500, key: str | None = None) -> dict:
+def orderflow(tf: str, bars: int = 500, key: str | None = None, end: int | None = None) -> dict:
     """CVD je Ordergrösse (Spot), Spot- und Perp-CVD und deren RSI für eine Zeiteinheit."""
     h = Hyblock(key)
     try:
-        start = int(time.time()) - TF_SECONDS[tf] * (bars + 20)
+        start = (end or int(time.time())) - TF_SECONDS[tf] * (bars + 20)
         buckets = h.allowed("volumeDelta", "bucket")
         retail = pick_bucket(buckets, 0, 1e4) if buckets else None
         whale = pick_bucket(buckets, 1e5, 1e7) if buckets else None
@@ -161,7 +161,7 @@ def orderflow(tf: str, bars: int = 500, key: str | None = None) -> dict:
             if not b:
                 continue
             try:
-                series[name] = volume_delta(h, ex, tf, b, limit=1000, start=start)
+                series[name] = volume_delta(h, ex, tf, b, limit=1000, start=start, end=end)
             except Exception as exc:  # noqa: BLE001
                 out["errors"][name] = str(exc)[:160]
         df = pd.DataFrame(series)
@@ -177,12 +177,12 @@ def orderflow(tf: str, bars: int = 500, key: str | None = None) -> dict:
         h.close()
 
 
-def liquidation_heatmap(lookback: str = "7d", key: str | None = None) -> pd.DataFrame:
+def liquidation_heatmap(lookback: str = "7d", key: str | None = None, timestamp: int | None = None) -> pd.DataFrame:
     """Geschätzte Liquidations-Zonen: je Preisband (start–end) die Grösse je Seite, aktuellster Zeitpunkt."""
     h = Hyblock(key)
     try:
         js = h.get("liquidationHeatmap", coin="BTC", exchange=PERP_EX, lookback=lookback, leverage="all",
-                   scaling="relative")
+                   scaling="relative", timestamp=timestamp)
     finally:
         h.close()
     rows = js.get("data") if isinstance(js, dict) else js

@@ -90,3 +90,11 @@ def test_new_features_present():
     d = mp.features(_df(400))
     for c in ("stoch_rsi", "macd_h", "bb_pct", "vwap_d", "div_bear", "sweep_hi"):
         assert c in d and d[c].iloc[-50:].notna().all()
+
+
+def test_signal_outcomes():
+    full = mp.features(_df(1500, seed=4))
+    past = full.iloc[:1300].reset_index(drop=True)
+    out = mp.signal_outcomes(full, past, 24, 240)
+    assert set(out.columns) >= {"Zeit", "Richtung", "Ergebnis", "Nach Horizont"}
+    assert set(out["Ergebnis"]) <= {"✅", "❌", "⏳ offen"}
