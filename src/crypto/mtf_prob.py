@@ -283,6 +283,22 @@ def checklist(row: pd.Series) -> list[dict]:
     return [{"Indikator": n, "Wert": txt, "Zustand": st(v, b, s)} for n, v, b, s, txt in items]
 
 
+def range_forecast(d: pd.DataFrame, horizon: int) -> dict:
+    """Erwartete Schwankungsbreite über den Horizont (die ist – anders als die Richtung – gut vorhersagbar).
+    Test: Rangkorrelation heutige Vola ↔ Vola der nächsten `horizon` Kerzen und Trefferquote der ±1σ-Spanne."""
+    r = np.log(d["close"]).diff()
+    vol = r.rolling(20).std()
+    exp_move = vol * np.sqrt(horizon)
+    fwd = np.log(d["close"].shift(-horizon) / d["close"])
+    fvol = r[::-1].rolling(horizon).std()[::-1].shift(-1)
+    m = vol.notna() & fvol.notna()
+    corr = float(vol[m].corr(fvol[m], method="spearman")) if m.sum() > 50 else np.nan
+    k = exp_move.notna() & fwd.notna()
+    inside = float((fwd[k].abs() <= exp_move[k]).mean()) if k.sum() > 50 else np.nan
+    last = float(exp_move.dropna().iloc[-1]) if exp_move.notna().any() else np.nan
+    return {"exp_move": last, "vol_corr": corr, "inside_1s": inside}
+
+
 def label(p: float) -> str:
     if p != p:
         return "–"
@@ -308,6 +324,7 @@ def analyze(df: pd.DataFrame, tf: TF) -> dict:
     for k in SETUPS:
         d[f"s_{k}"] = st_[k]
     return {"tf": tf, "frame": d, "last": last, "prob": prob, "label": label(prob), "eval": ev,
+            "range": range_forecast(closed, tf.horizon),
             "checks": checklist(last), "coefs": coefs, "setup_stats": setup_stats(closed, tf.horizon),
             "active": active_setups(closed)}
 

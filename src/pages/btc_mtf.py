@@ -59,14 +59,27 @@ def _pct(v) -> str:
 def _card(col, r: dict) -> None:
     tf, ev, p = r["tf"], r["eval"], r["prob"]
     lab = r["label"]
-    color = COLORS[lab] if ev["edge"] else COLORS["–"]
-    note = (f"Test: AUC {ev['auc']:.2f} · Treffer bei «bullish» {_pct(ev['bull_hit'])} (n={ev['bull_n']})"
-            if ev["edge"] else f"⚠️ kein verlässlicher Vorteil im Test (AUC {ev['auc']:.2f})")
+    rg = r.get("range") or {}
+    reg = {1: "🟢 Aufwärtstrend", -1: "🔴 Abwärtstrend"}.get(int(r["last"]["regime"]), "🟡 Seitwärts")
+    em = rg.get("exp_move")
+    price = float(r["last"]["close"])
+    if ev["edge"]:
+        color = COLORS[lab]
+        big, sub = _pct(p), f"{ICON[lab]} {lab}"
+        note = f"Test: AUC {ev['auc']:.2f} · Treffer bei «bullish» {_pct(ev['bull_hit'])} (n={ev['bull_n']})"
+    else:   # Richtung = Münzwurf → stattdessen das, was sich vorhersagen lässt: die Spanne
+        color = COLORS["–"]
+        big = f"± {em * 100:.1f} %" if em == em and em is not None else "–"
+        lo_, hi_ = (price * np.exp(-em), price * np.exp(em)) if em == em and em is not None else (np.nan, np.nan)
+        sub = f"{reg} · Spanne {lo_:,.0f}–{hi_:,.0f}".replace(",", "'")
+        note = (f"Richtung nicht vorhersagbar (AUC {ev['auc']:.2f}) – gezeigt: erwartete Spanne. "
+                f"Vola-Prognose getestet: Korr. {rg.get('vol_corr', float('nan')):.2f}, "
+                f"{_pct(rg.get('inside_1s'))} der Schlüsse lagen in der Spanne")
     col.markdown(
         f"""<div style="border:2px solid {color};border-radius:12px;padding:10px 12px;text-align:center">
         <div style="font-size:.8rem;opacity:.8">{tf.label} · Horizont {tf.horizon_label}</div>
-        <div style="font-size:1.9rem;font-weight:700;color:{color}">{_pct(p)}</div>
-        <div style="font-size:.85rem">{ICON[lab]} {lab}</div>
+        <div style="font-size:1.9rem;font-weight:700;color:{color}">{big}</div>
+        <div style="font-size:.85rem">{sub}</div>
         <div style="font-size:.7rem;opacity:.7;margin-top:4px">{note}</div></div>""",
         unsafe_allow_html=True)
 
