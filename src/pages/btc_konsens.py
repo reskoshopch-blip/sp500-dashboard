@@ -57,6 +57,21 @@ def _ob_end(tf: str, bars: int, end_s: int):
     return _guard(ks.orderbook_inputs, tf, bars, None, end_s)
 
 
+@st.cache_data(ttl=300, max_entries=6, show_spinner=False)
+def _cvd(tf: str, bars: int, bucket: int):
+    return _guard(_cvd_raw, tf, bars, None)
+
+
+@st.cache_data(ttl=3600, max_entries=20, show_spinner=False)
+def _cvd_end(tf: str, bars: int, end_s: int):
+    return _guard(_cvd_raw, tf, bars, end_s)
+
+
+def _cvd_raw(tf: str, bars: int, end_s: int | None):
+    d = ks.cvd_inputs(tf, bars, None, end_s)
+    return d, dict(d.attrs)       # attrs gehen beim Cachen verloren → separat zurückgeben
+
+
 def _rp_shift(delta: pd.Timedelta) -> None:
     cur = pd.Timestamp.combine(st.session_state["ks_rp_date"], st.session_state["ks_rp_time"])
     new = min(cur + delta, pd.Timestamp.now(tz="Europe/Zurich").tz_localize(None))
@@ -116,6 +131,9 @@ def timeframe_tab(tf: str) -> None:
         elif m.key == "orderbuch_1h":
             st.divider()
             votes.append(orderbuch_view(m, ctx))
+        elif m.key == "cvd_div_1h":
+            st.divider()
+            votes.append(cvd_view(m, ctx))
     votes += [None] * (ks.SLOTS[tf] - len(votes))
     c = st.columns(2)
     c[0].metric("Konsens Regel A", ks.vote(votes, "A"))
@@ -266,6 +284,118 @@ def orderbuch_view(m: ks.Model, ctx: dict) -> int | None:
         signal_table(ff, dd, cut, show_future, "sl", "Long", "ks_t2")
         signal_table(ff, dd, cut, show_future, "ss", "Short", "ks_t3")
     return vote
+
+
+CVD_VARIANTS = {
+    "A · Kurs vs. Wal-CVD 24 h (zählt, getestet)": ("sig_long", "sig_short"),
+    "B · Swing-Divergenz (neues 48-h-Hoch/Tief, Wal-CVD bestätigt nicht)": ("sw_long", "sw_short"),
+    "C · Wale gegen Kleine (nur Info)": ("wr_long", "wr_short"),
+}
+
+
+def cvd_view(m: ks.Model, ctx: dict) -> int | None:
+    st.subheader(f"Modell 3 · {m.name}")
+    st.caption(m.rule)
+    if not hb.api_key():
+        st.info("Braucht den Hyblock-Schlüssel.")
+        return None
+    replay, cut, show_future = ctx["replay"], ctx["cut"], ctx["future"]
+    bucket = int(time.time() // 300)
+    with st.spinner("Lade CVD je Ordergrösse …"):
+        if replay:
+            end_s = min(int(cut.timestamp()) + 72 * 3600, int(time.time()))
+            kl, e1 = _klines_end("1h", 100, end_s * 1000)
+            res, e2 = _cvd_end("1h", 1500, end_s)
+        else:
+            kl, e1 = _klines("1h", 100, bucket)
+            res, e2 = _cvd("1h", 1500, bucket)
+    if e1 or kl is None or kl.empty:
+        st.error(f"Binance-Kurse nicht abrufbar: {e1}")
+        return None
+    if e2 or res is None or res[0].empty:
+        st.error(f"Hyblock-CVD nicht abrufbar: {e2}")
+        return None
+    raw, meta = res
+    if meta.get("fallback"):
+        st.warning("Die Grössen-Filter (0–10k / 100k–10M) liefert die API nicht – Ersatz: Gesamt-CVD Binance Perp. "
+                   "Die Hyblock-Testwerte gelten dann nur eingeschränkt.")
+    px = kl.copy()
+    px["ts"] = pd.to_datetime(px["ts"], utc=True)
+    px = px.set_index("ts")[["open", "high", "low", "close"]]
+    raw = raw.join(px, how="inner")
+    d = ks.cvd_divergenz(raw, raw["close"], raw["low"], raw["high"])
+    full, future = d, pd.DataFrame()
+    if replay:
+        future, d = d[d.index > cut], d[d.index <= cut]
+        if d.empty:
+            st.warning("Für diesen Zeitpunkt gibt es keine Daten.")
+            return None
+    last = d.iloc[-1]
+    vote = 1 if last["sig_long"] else (-1 if last["sig_short"] else None)
+    box = st.success if vote == 1 else st.error if vote == -1 else st.info
+    wtxt = f"Wal-CVD 24 h {last['whale24'] / 1e6:+.1f} Mio." if pd.notna(last["whale24"]) else ""
+    rtxt = f" · Kleine 24 h {last['retail24'] / 1e6:+.1f} Mio." if "retail24" in d and pd.notna(last["retail24"]) else ""
+    box(f"**{'🟢 LONG – bullische Divergenz: Kurs fällt, Wale kaufen' if vote == 1 else '🔴 SHORT – bärische Divergenz: Kurs steigt, Wale verkaufen' if vote == -1 else '⚪ Keine Divergenz'}**"
+        f" · Kurs 24 h {last['ret24']:+.1%} · {wtxt}{rtxt}")
+    act = [n for n, (a, b) in CVD_VARIANTS.items() if a in d and (bool(last.get(a)) or bool(last.get(b)))]
+    if act:
+        st.caption("Gerade aktiv: " + " · ".join(a.split(" (")[0] for a in act))
+    variants = {k: v for k, v in CVD_VARIANTS.items() if v[0] in d}
+    c1, c2 = st.columns([3, 2])
+    var = c1.radio("Divergenz-Art im Chart", list(variants), key="ks_cvd_var")
+    span = c2.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=1, horizontal=True, key="ks_span3")
+    cl, cs = variants[var]
+    view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
+    plot(cvd_chart(view, theme_mode(), cl, cs, future.head(48) if (replay and show_future) else None),
+         key="ks_cvd_chart")
+    st.markdown("##### Test")
+    st.caption("**Hyblock, 2 Jahre (Art A):** " + m.tested)
+    rows = []
+    for name, (a, b) in variants.items():
+        for col, side in ((a, "Long"), (b, "Short")):
+            for r in ks.evaluate(d[col], d["close"], d["high"], d["low"], side=side):
+                rows.append({"Art": name.split(" (")[0], "Richtung": side, **r})
+    ev = pd.DataFrame(rows)
+    st.caption("Mit den geladenen Daten (ca. 2 Monate) – Episoden: Wiederholungen innerhalb von 4 Std. zählen einmal.")
+    st.dataframe(ev, hide_index=True, width="stretch", key="ks_cvd_ev",
+                 column_config={k: PCT for k in ev.columns if k not in ("Art", "Richtung", "Horizont", "Signale")})
+    if replay:
+        dd = d.assign(sl=_episodes(d[cl]), ss=_episodes(d[cs]))
+        ff = full.assign(sl=_episodes(full[cl]), ss=_episodes(full[cs]))
+        signal_table(ff, dd, cut, show_future, "sl", "Long", "ks_t4")
+        signal_table(ff, dd, cut, show_future, "ss", "Short", "ks_t5")
+    return vote
+
+
+def cvd_chart(d: pd.DataFrame, mode: str, cl: str, cs: str, future: pd.DataFrame | None = None) -> go.Figure:
+    has_r = "acvd_retail" in d
+    rows = 4 if has_r else 3
+    heights = [0.46, 0.18, 0.18, 0.18] if has_r else [0.52, 0.24, 0.24]
+    fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=heights)
+    fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
+                                 name="BTCUSDT", increasing_line_color=GREEN, decreasing_line_color=RED), row=1, col=1)
+    for col, color in ((cl, GREEN), (cs, RED)):
+        for t in d.index[_episodes(d[col])]:
+            fig.add_vrect(x0=t - pd.Timedelta(minutes=30), x1=t + pd.Timedelta(minutes=30), fillcolor=color,
+                          opacity=0.45, line_width=0, row="all", col=1)
+    r = 2
+    panels = ([("acvd_retail", "Anchored CVD Daily 0–10k (Kleine)")] if has_r else []) + \
+             [("acvd_whale", "Anchored CVD Daily 100k–10M (Wale)"), ("whale24", "Wal-CVD 24 h")]
+    for col, nm in panels:
+        v = d[col].fillna(0)
+        fig.add_trace(go.Bar(x=d.index, y=v, name=nm, marker_color=["#26d9b0" if x >= 0 else "#ef5350" for x in v]),
+                      row=r, col=1)
+        fig.update_yaxes(title_text=nm.split(" (")[0].replace("Anchored CVD Daily ", "CVD "), row=r, col=1)
+        r += 1
+    if future is not None and len(future):
+        fig.add_trace(go.Candlestick(x=future.index, open=future["open"], high=future["high"], low=future["low"],
+                                     close=future["close"], name="danach (Zukunft)", opacity=0.45,
+                                     increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"), row=1, col=1)
+        fig.add_vline(x=d.index[-1], line=dict(color="#fab219", width=2, dash="dash"))
+    fig.update_xaxes(rangeslider_visible=False)
+    base_layout(fig, mode, "BTC 1h – grün = bullische Divergenz, rot = bärische Divergenz", height=820)
+    fig.update_layout(legend=dict(orientation="h", y=-0.06), bargap=0)
+    return fig
 
 
 def ob_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -> go.Figure:

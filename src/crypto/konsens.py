@@ -48,6 +48,13 @@ MODELS: list[Model] = [
           "Hyblock 2 J.: Ratio > +0,4 (1204 Std.): 1 h bis 1 Tag danach in 56 % der Fälle höher (normal 50 %), "
           "beste vs. schlechteste Bewegung in 1 h Ø +0,82 % vs. −0,62 %. Ratio < −0,4 (1261 Std.): 1 h danach in "
           "54 % tiefer, nach 7 Tagen Ø −1,0 % (normal −0,3 %). Schwacher, aber zweiseitiger Vorteil für Stunden."),
+    Model("cvd_div_1h", "1h", "CVD-Divergenz (Wale vs. Kurs)", "Beide",
+          "Kurs 24 h ≤ −2 % aber Wal-CVD (100k–10M, Binance Perp) 24 h netto gekauft = Long (Wale absorbieren). "
+          "Kurs 24 h ≥ +2 % aber Wal-CVD 24 h netto verkauft = Short (Wale verteilen in die Stärke).",
+          "Hyblock 2 J.: Bullische Divergenz (69 Std.): 1 Tag danach in 81 % höher, Ø +1,6 % (alle Stunden −0,04 %, "
+          "nur −2 % Rückgang ohne Wal-Kauf: 52 %, −0,07 %), nach 7 Tagen Ø +1,2 %. Bärische Divergenz (236 Std.): "
+          "1 Tag danach in 66 % tiefer, Ø −0,66 %, nach 3 Tagen 73 % tiefer, Ø −1,6 % (nur +2 % Anstieg: −0,22 %). "
+          "Wale gegen Kleine ohne Kursbedingung: kein Vorteil. Wenige, gehäufte Fälle → mit Vorsicht."),
 ]
 
 
@@ -212,4 +219,68 @@ def orderbuch(df: pd.DataFrame, thr: float = 0.4) -> pd.DataFrame:
     d = df.copy()
     d["sig_long"] = d["ba_ratio"] > thr
     d["sig_short"] = d["ba_ratio"] < -thr
+    return d
+
+
+def cvd_inputs(tf: str = "1h", bars: int = 1500, key: str | None = None, end: int | None = None) -> pd.DataFrame:
+    """Volume Delta je Ordergrösse (Binance Perp): Kleine 0–10k, Wale 100k–10M und Gesamt.
+    Findet die API die Grössen-Buckets nicht, bleibt nur «Gesamt» (attrs['fallback'] = True)."""
+    h = hb.Hyblock(key)
+    end = end or int(time.time())
+    start = end - hb.TF_SECONDS[tf] * (bars + 48)
+    try:
+        opts = h.allowed("volumeDelta", "bucket")
+        retail = (hb.pick_bucket(opts, 0, 1e4) if opts else None) or hb.probe_bucket(h, hb.RETAIL_CANDIDATES, tf)
+        whale = (hb.pick_bucket(opts, 1e5, 1e7) if opts else None) or hb.probe_bucket(h, hb.WHALE_CANDIDATES, tf)
+        out = {}
+        for name, b in (("vd_all", "all"), ("vd_retail", retail), ("vd_whale", whale)):
+            if not b:
+                continue
+            try:
+                d = _paged(h, "volumeDelta", tf, start, end, exchange=hb.PERP_EX, bucket=b, advanceFilter="none")
+                v = _num(d, ("volumeDelta", "delta", "value"))
+                if v is not None:
+                    out[name] = v
+            except Exception:  # noqa: BLE001
+                if name == "vd_all":
+                    raise
+        df = pd.DataFrame(out).sort_index()
+        df.attrs.update(retail_bucket=retail, whale_bucket=whale, fallback="vd_whale" not in df)
+        return df
+    finally:
+        h.close()
+
+
+def anchored(s: pd.Series) -> pd.Series:
+    """Anchored CVD Daily: kumuliert, Neustart jeden Tag 00:00 UTC."""
+    return s.fillna(0).groupby(s.index.floor("D")).cumsum()
+
+
+def cvd_divergenz(df: pd.DataFrame, close: pd.Series, low: pd.Series, high: pd.Series,
+                  thr: float = 0.02, win: int = 24, swing: int = 48) -> pd.DataFrame:
+    """Modell 3 (1h) – drei Lesarten der CVD-Divergenz:
+    A (zählt im Konsens, Hyblock-getestet): Kurs 24 h ≤ −thr & Wal-CVD 24 h > 0 → Long; Kurs ≥ +thr & Wal-CVD < 0 → Short.
+    B Swing-Divergenz: Kurs macht neues 48-h-Tief, Wal-CVD 24 h aber kein neues Tief (höheres Tief) → Long; spiegelbildlich Short.
+    C Wale gegen Kleine: Wale kaufen, Kleine verkaufen (24 h) → Long; umgekehrt Short (ohne Kursbedingung kein Vorteil)."""
+    d = df.copy()
+    w = d["vd_whale"] if "vd_whale" in d else d["vd_all"]
+    d["whale24"] = w.rolling(win, min_periods=win).sum()
+    if "vd_retail" in d:
+        d["retail24"] = d["vd_retail"].rolling(win, min_periods=win).sum()
+    d["ret24"] = close.reindex(d.index) / close.reindex(d.index).shift(win) - 1
+    d["acvd_whale"] = anchored(w)
+    if "vd_retail" in d:
+        d["acvd_retail"] = anchored(d["vd_retail"])
+    d["sig_long"] = (d["ret24"] <= -thr) & (d["whale24"] > 0)
+    d["sig_short"] = (d["ret24"] >= thr) & (d["whale24"] < 0)
+    lo, hi = low.reindex(d.index), high.reindex(d.index)
+    new_low = lo <= lo.rolling(swing, min_periods=swing).min()
+    new_high = hi >= hi.rolling(swing, min_periods=swing).max()
+    prev_min = d["whale24"].shift(1).rolling(swing - 1, min_periods=swing // 2).min()
+    prev_max = d["whale24"].shift(1).rolling(swing - 1, min_periods=swing // 2).max()
+    d["sw_long"] = new_low & (d["whale24"] > prev_min)
+    d["sw_short"] = new_high & (d["whale24"] < prev_max)
+    if "retail24" in d:
+        d["wr_long"] = (d["whale24"] > 0) & (d["retail24"] < 0)
+        d["wr_short"] = (d["whale24"] < 0) & (d["retail24"] > 0)
     return d

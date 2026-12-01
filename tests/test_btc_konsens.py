@@ -78,3 +78,54 @@ def test_orderbook_inputs_optional_panels(monkeypatch):
     monkeypatch.setattr(ks.hb.Hyblock, "close", lambda self: None)
     d = ks.orderbook_inputs("1h", 3, key="x", end=1_800_000_000)
     assert list(d.columns) == ["ba_ratio", "slippage"]
+
+
+def _cvd_frame(n=200):
+    import numpy as np
+    import pandas as pd
+    idx = pd.date_range("2026-01-01", periods=n, freq="h", tz="UTC")
+    return pd.DataFrame({"vd_all": np.zeros(n), "vd_whale": np.zeros(n), "vd_retail": np.zeros(n)}, index=idx)
+
+
+def test_cvd_divergenz_bull_and_bear():
+    import numpy as np
+    import pandas as pd
+    from src.crypto import konsens as ks
+    df = _cvd_frame()
+    close = pd.Series(100.0, index=df.index)
+    close.iloc[100:124] = np.linspace(100, 96, 24)      # −4 % in 24 h
+    close.iloc[124:] = 96
+    df.loc[df.index[100:124], "vd_whale"] = 5.0          # Wale kaufen dabei
+    close.iloc[150:174] = np.linspace(96, 100, 24)       # +4 %
+    close.iloc[174:] = 100
+    df.loc[df.index[150:174], "vd_whale"] = -5.0         # Wale verkaufen
+    d = ks.cvd_divergenz(df, close, close, close)
+    assert d["sig_long"].iloc[120:124].any() and not d["sig_long"].iloc[:100].any()
+    assert d["sig_short"].iloc[170:174].any() and not d["sig_short"].iloc[:150].any()
+    # Anchored CVD startet täglich neu
+    a = ks.anchored(pd.Series(1.0, index=df.index))
+    assert a.iloc[0] == 1 and a.iloc[23] == 24 and a.iloc[24] == 1
+
+
+def test_cvd_divergenz_whale_vs_retail_and_fallback():
+    import pandas as pd
+    from src.crypto import konsens as ks
+    df = _cvd_frame(60)
+    df["vd_whale"], df["vd_retail"] = 1.0, -1.0
+    close = pd.Series(100.0, index=df.index)
+    d = ks.cvd_divergenz(df, close, close, close)
+    assert d["wr_long"].iloc[-1] and not d["wr_short"].iloc[-1]
+    d2 = ks.cvd_divergenz(df[["vd_all"]], close, close, close)     # ohne Grössen-Buckets
+    assert "wr_long" not in d2 and "sig_long" in d2
+
+
+def test_cvd_inputs_fallback(monkeypatch):
+    import pandas as pd
+    from src.crypto import konsens as ks
+    idx = pd.date_range("2026-01-01", periods=3, freq="h", tz="UTC")
+    monkeypatch.setattr(ks.hb.Hyblock, "allowed", lambda self, e, p: [])
+    monkeypatch.setattr(ks.hb, "probe_bucket", lambda h, c, tf="1h": None)
+    monkeypatch.setattr(ks.hb.Hyblock, "close", lambda self: None)
+    monkeypatch.setattr(ks, "_paged", lambda h, path, tf, s, e, **p: pd.DataFrame({"volumeDelta": [1, 2, 3]}, index=idx))
+    d = ks.cvd_inputs("1h", 3, key="x", end=1_800_000_000)
+    assert list(d.columns) == ["vd_all"] and d.attrs["fallback"]
