@@ -155,3 +155,29 @@ def test_orderbook_inputs_depth_no_extras(monkeypatch):
     monkeypatch.setattr(ks.hb.Hyblock, "close", lambda self: None)
     d = ks.orderbook_inputs("1d", 3, key="x", end=1_800_000_000, depth="0,10", extras=False)
     assert calls == [("bidAskRatio", "0,10")] and list(d.columns) == ["ba_ratio"]
+
+
+def test_liqlevels_delta_and_signals(monkeypatch):
+    import numpy as np
+    import pandas as pd
+    from src.crypto import konsens as ks
+    idx = pd.date_range("2026-01-01", periods=900, freq="h", tz="UTC")
+    calls = []
+
+    def fake(h, path, tf, s, e, **p):
+        calls.append(path)
+        if path == "liquidationLevelsSize":
+            raise RuntimeError("404")
+        if path == "liquidationLevelSize":
+            v = np.sin(np.arange(900) / 20)
+            return pd.DataFrame({"longSize": 1 + v, "shortSize": 1 - v}, index=idx)
+        return pd.DataFrame({"delta": np.arange(900) % 7 - 3}, index=idx)
+    monkeypatch.setattr(ks, "_paged", fake)
+    monkeypatch.setattr(ks.hb.Hyblock, "close", lambda self: None)
+    d = ks.liqlevel_inputs("1h", 100, key="x", end=1_800_000_000)
+    assert list(d.columns) == ["size_delta", "count_delta"]
+    assert d.attrs["info"]["liquidationLevelSize"] == "ok"
+    assert np.allclose(d["size_delta"].values, 2 * np.sin(np.arange(900) / 20))
+    s = ks.liqlevels(d)
+    assert s["sig_short"].any() and s["sig_long"].any()
+    assert not (s["sig_short"] & s["sig_long"]).any()
