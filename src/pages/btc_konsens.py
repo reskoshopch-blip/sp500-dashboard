@@ -72,6 +72,11 @@ def _cvd_raw(tf: str, bars: int, end_s: int | None):
     return d, dict(d.attrs)       # attrs gehen beim Cachen verloren → separat zurückgeben
 
 
+@st.cache_data(ttl=1800, max_entries=4, show_spinner=False)
+def _ob_day(bars: int, bucket: int):
+    return _guard(ks.orderbook_inputs, "1d", bars, None, None, "0,10", False)
+
+
 def _rp_shift(delta: pd.Timedelta) -> None:
     cur = pd.Timestamp.combine(st.session_state["ks_rp_date"], st.session_state["ks_rp_time"])
     new = min(cur + delta, pd.Timestamp.now(tz="Europe/Zurich").tz_localize(None))
@@ -134,6 +139,8 @@ def timeframe_tab(tf: str) -> None:
         elif m.key == "cvd_div_1h":
             st.divider()
             votes.append(cvd_view(m, ctx))
+        elif m.key == "orderbuch_1d":
+            votes.append(orderbuch_day_view(m))
     votes += [None] * (ks.SLOTS[tf] - len(votes))
     c = st.columns(2)
     c[0].metric("Konsens Regel A", ks.vote(votes, "A"))
@@ -395,6 +402,79 @@ def cvd_chart(d: pd.DataFrame, mode: str, cl: str, cs: str, future: pd.DataFrame
     fig.update_xaxes(rangeslider_visible=False)
     base_layout(fig, mode, "BTC 1h – grün = bullische Divergenz, rot = bärische Divergenz", height=820)
     fig.update_layout(legend=dict(orientation="h", y=-0.06), bargap=0)
+    return fig
+
+
+def orderbuch_day_view(m: ks.Model) -> int | None:
+    st.subheader(f"Modell 1 · {m.name}")
+    st.caption(m.rule)
+    if not hb.api_key():
+        st.info("Braucht den Hyblock-Schlüssel.")
+        return None
+    bucket = int(time.time() // 1800)
+    with st.spinner("Lade Tageskerzen und Orderbuch-Ratio …"):
+        kl, e1 = _klines("1d", 1300, bucket)
+        ob, e2 = _ob_day(1300, bucket)
+    if e1 or kl is None or kl.empty:
+        st.error(f"Binance-Kurse nicht abrufbar: {e1}")
+        return None
+    if e2 or ob is None or ob.empty or "ba_ratio" not in ob:
+        st.error(f"Hyblock-Orderbuch nicht abrufbar: {e2}")
+        return None
+    px = kl.copy()
+    px["ts"] = pd.to_datetime(px["ts"], utc=True).dt.floor("D")
+    o = ob.copy()
+    o.index = o.index.floor("D")
+    d = ks.orderbuch_tag(o[~o.index.duplicated(keep="last")]).join(
+        px.set_index("ts")[["open", "high", "low", "close"]], how="inner")
+    if d.empty:
+        st.error("Kurse und Orderbuch-Daten passen zeitlich nicht zusammen.")
+        return None
+    last = d.iloc[-1]
+    vote = 1 if last["sig_long"] else (-1 if last["sig_short"] else None)
+    strong = " (stark, dein Filter)" if (last["strong_long"] or last["strong_short"]) else ""
+    box = st.success if vote == 1 else st.error if vote == -1 else st.info
+    box(f"**{'🟢 LONG – Bids dominieren' if vote == 1 else '🔴 SHORT – Asks dominieren' if vote == -1 else '⚪ Neutral'}{strong}**"
+        f" · Ratio heute {last['ba_ratio']:+.2f} · Stand {d.index[-1]:%d.%m.%Y}")
+    span = st.radio("Zeitraum", ["1 Jahr", "2 Jahre", "Alles"], index=2, horizontal=True, key="ks_span_d1")
+    view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=365 * int(span[0]))]
+    plot(day_chart(view, theme_mode()), key="ks_day_chart")
+    st.markdown("##### Test")
+    st.caption("**Hyblock, 2 Jahre:** " + m.tested)
+    rows = []
+    for col, side, nm in (("strong_long", "Long", "> +0,6"), ("sig_long", "Long", "> +0,4"),
+                          ("strong_short", "Short", "< −0,45"), ("sig_short", "Short", "< −0,2")):
+        for r in ks.evaluate(d[col], d["close"], d["high"], d["low"], horizons=(1, 7, 14, 30), side=side):
+            rows.append({"Schwelle": nm, "Richtung": side, **r})
+    ev = pd.DataFrame(rows)
+    ev["Horizont"] = ev["Horizont"].str.replace(" Kerze(n)", " Tag(e)", regex=False)
+    st.caption("Mit den geladenen Daten – Episoden: Wiederholungen innerhalb von 4 Tagen zählen einmal.")
+    st.dataframe(ev, hide_index=True, width="stretch", key="ks_day_ev",
+                 column_config={k: PCT for k in ev.columns if k not in ("Schwelle", "Richtung", "Horizont", "Signale")})
+    return vote
+
+
+def day_chart(d: pd.DataFrame, mode: str) -> go.Figure:
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.68, 0.32])
+    fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
+                                 name="BTCUSDT", increasing_line_color=GREEN, decreasing_line_color=RED), row=1, col=1)
+    shapes = []                       # gesammelt statt add_vrect je Tag (viel schneller)
+    for col, color, op in (("sig_long", GREEN, 0.18), ("sig_short", RED, 0.18),
+                           ("strong_long", GREEN, 0.6), ("strong_short", RED, 0.6)):
+        for t in d.index[d[col].fillna(False).astype(bool)]:
+            shapes.append(dict(type="rect", xref="x", yref="paper", x0=t - pd.Timedelta(hours=12),
+                               x1=t + pd.Timedelta(hours=12), y0=0, y1=1, fillcolor=color, opacity=op,
+                               line_width=0, layer="below"))
+    fig.add_trace(go.Bar(x=d.index, y=d["ba_ratio"], name="Bid/Ask-Ratio Spot 0–10 %",
+                         marker_color=["#8fa3d6" if v >= 0 else RED for v in d["ba_ratio"].fillna(0)]), row=2, col=1)
+    for y, c, dash in ((0.6, GREEN, "solid"), (0.4, GREEN, "dot"), (-0.2, RED, "dot"), (-0.45, RED, "solid")):
+        fig.add_hline(y=y, line=dict(color=c, dash=dash, width=1), row=2, col=1)
+    fig.update_yaxes(title_text="Ratio", row=2, col=1)
+    fig.update_yaxes(type="log", row=1, col=1)
+    fig.update_xaxes(rangeslider_visible=False)
+    base_layout(fig, mode, "BTC 1D – kräftig = dein Filter (±0,6/−0,45), hell = getestete Schwelle (+0,4/−0,2)",
+                height=720)
+    fig.update_layout(legend=dict(orientation="h", y=-0.08), bargap=0, shapes=list(fig.layout.shapes) + shapes)
     return fig
 
 

@@ -55,6 +55,13 @@ MODELS: list[Model] = [
           "nur −2 % Rückgang ohne Wal-Kauf: 52 %, −0,07 %), nach 7 Tagen Ø +1,2 %. Bärische Divergenz (236 Std.): "
           "1 Tag danach in 66 % tiefer, Ø −0,66 %, nach 3 Tagen 73 % tiefer, Ø −1,6 % (nur +2 % Anstieg: −0,22 %). "
           "Wale gegen Kleine ohne Kursbedingung: kein Vorteil. Wenige, gehäufte Fälle → mit Vorsicht."),
+    Model("orderbuch_1d", "1d", "Orderbuch Tages-Ratio (Spot 0–10 %)", "Beide",
+          "Bid/Ask-Ratio Binance Spot (0–10 % Tiefe), Tageskerze. Dein Filter: > +0,6 = starkes Long, < −0,45 = starkes "
+          "Short. Gezählt wird ab > +0,4 (Long) bzw. < −0,2 (Short) – nur dort gibt es genug Fälle für einen Test.",
+          "Hyblock 2 J. (Tage): > +0,6 nur 11 Tage, < −0,45 nur 1 Tag – zu selten für eine Aussage. > +0,4 (67 Tage): "
+          "nach 14 Tagen 67 % höher, Ø +2,1 % (normal −0,6 %), nach 30 Tagen 81 % höher, Ø +4,5 % (normal −0,9 %). "
+          "< −0,2 (79 Tage): 1 Tag danach 59 % tiefer, nach 30 Tagen 66 % tiefer, Ø −2,8 %. Bids-Überhang = Kaufzone "
+          "über Wochen; Asks-Überhang schwächer bärisch."),
 ]
 
 
@@ -187,8 +194,9 @@ def vote(votes: list[int | None], rule: str = "A") -> str:
     return "bullish" if bulls >= 4 else ("bärisch" if bulls <= 1 else "neutral")
 
 
-def orderbook_inputs(tf: str = "1h", bars: int = 1500, key: str | None = None, end: int | None = None) -> pd.DataFrame:
-    """Bid/Ask-Ratio (Binance Spot, 0–2 % Tiefe), Bot-Tracker-Delta und Slippage (max) als DataFrame."""
+def orderbook_inputs(tf: str = "1h", bars: int = 1500, key: str | None = None, end: int | None = None,
+                     depth: str = "0,2", extras: bool = True) -> pd.DataFrame:
+    """Bid/Ask-Ratio (Binance Spot, Tiefe `depth`, z. B. "0,2" = 0–2 %), optional Bot-Tracker-Delta und Slippage."""
     h = hb.Hyblock(key)
     end = end or int(time.time())
     start = end - hb.TF_SECONDS[tf] * bars
@@ -196,11 +204,13 @@ def orderbook_inputs(tf: str = "1h", bars: int = 1500, key: str | None = None, e
     try:
         for name, path, field, params in (
                 ("ba_ratio", "bidAskRatio", ("bidAskRatio", "ratio", "value"),
-                 dict(exchange=hb.SPOT_EX, depth="0,2", marketTypes="all", advanceFilter="none")),
+                 dict(exchange=hb.SPOT_EX, depth=depth, marketTypes="all", advanceFilter="none")),
                 ("bot_delta", "botTracker", ("delta",), dict(exchange=hb.PERP_EX, marketTypes="all",
                                                             advanceFilter="none")),
                 ("slippage", "slippage", ("max", "averageMax"), dict(exchange=hb.PERP_EX, marketTypes="all",
                                                                      tradeType="all", advanceFilter="none"))):
+            if not extras and name != "ba_ratio":
+                continue
             try:
                 d = _paged(h, path, tf, start, end, **params)
                 v = _num(d, field)
@@ -283,4 +293,13 @@ def cvd_divergenz(df: pd.DataFrame, close: pd.Series, low: pd.Series, high: pd.S
     if "retail24" in d:
         d["wr_long"] = (d["whale24"] > 0) & (d["retail24"] < 0)
         d["wr_short"] = (d["whale24"] < 0) & (d["retail24"] > 0)
+    return d
+
+
+def orderbuch_tag(df: pd.DataFrame, strong=(0.6, -0.45), weak=(0.4, -0.2)) -> pd.DataFrame:
+    """Modell 1d: starke Signale (Jonas' Filter) und die getesteten, häufigeren Schwellen (zählen im Konsens)."""
+    d = df.copy()
+    r = d["ba_ratio"]
+    d["strong_long"], d["strong_short"] = r > strong[0], r < strong[1]
+    d["sig_long"], d["sig_short"] = r > weak[0], r < weak[1]
     return d

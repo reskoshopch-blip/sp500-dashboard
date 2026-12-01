@@ -129,3 +129,29 @@ def test_cvd_inputs_fallback(monkeypatch):
     monkeypatch.setattr(ks, "_paged", lambda h, path, tf, s, e, **p: pd.DataFrame({"volumeDelta": [1, 2, 3]}, index=idx))
     d = ks.cvd_inputs("1h", 3, key="x", end=1_800_000_000)
     assert list(d.columns) == ["vd_all"] and d.attrs["fallback"]
+
+
+def test_orderbuch_tag_thresholds():
+    import pandas as pd
+    from src.crypto import konsens as ks
+    idx = pd.date_range("2026-01-01", periods=5, freq="D", tz="UTC")
+    d = ks.orderbuch_tag(pd.DataFrame({"ba_ratio": [0.7, 0.5, 0.0, -0.3, -0.5]}, index=idx))
+    assert d["strong_long"].tolist() == [True, False, False, False, False]
+    assert d["sig_long"].tolist() == [True, True, False, False, False]
+    assert d["sig_short"].tolist() == [False, False, False, True, True]
+    assert d["strong_short"].tolist() == [False, False, False, False, True]
+
+
+def test_orderbook_inputs_depth_no_extras(monkeypatch):
+    import pandas as pd
+    from src.crypto import konsens as ks
+    idx = pd.date_range("2026-01-01", periods=3, freq="D", tz="UTC")
+    calls = []
+
+    def fake(h, path, tf, start, end, **p):
+        calls.append((path, p.get("depth")))
+        return pd.DataFrame({"bidAskRatio": [0.5, -0.2, 0.1]}, index=idx)
+    monkeypatch.setattr(ks, "_paged", fake)
+    monkeypatch.setattr(ks.hb.Hyblock, "close", lambda self: None)
+    d = ks.orderbook_inputs("1d", 3, key="x", end=1_800_000_000, depth="0,10", extras=False)
+    assert calls == [("bidAskRatio", "0,10")] and list(d.columns) == ["ba_ratio"]
