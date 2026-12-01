@@ -56,13 +56,14 @@ MODELS: list[Model] = [
           "nur −2 % Rückgang ohne Wal-Kauf: 52 %, −0,07 %), nach 7 Tagen Ø +1,2 %. Bärische Divergenz (236 Std.): "
           "1 Tag danach in 66 % tiefer, Ø −0,66 %, nach 3 Tagen 73 % tiefer, Ø −1,6 % (nur +2 % Anstieg: −0,22 %). "
           "Wale gegen Kleine ohne Kursbedingung: kein Vorteil. Wenige, gehäufte Fälle → mit Vorsicht."),
-    Model("liqlevels_1h", "1h", "Liquidation-Level-Delta (Long- vs. Short-Levels)", "Short",
-          "Delta = Long-Levels − Short-Levels (Binance Perp), als Perzentil der letzten 30 Tage. Grössen-Delta > 95. "
-          "Perzentil (Markt stark überlongt) = Short. Gespiegelt (stark unterlongt, viele Shorts) wird nur angezeigt.",
+    Model("liqlevels_1h", "1h", "Liquidation-Level-Delta – überlongt (nur Short)", "Short",
+          "Delta = Long-Levels − Short-Levels (Binance Perp). Rot, wenn das Grössen-Delta über dem 95. Perzentil der "
+          "letzten 30 Tage liegt: viele Long-Liquidationen unter dem Kurs = Treibstoff nach unten. Pro Phase ein Signal "
+          "(Wiederholungen innerhalb 12 Std. zählen einmal).",
           "Hyblock 2 J.: Grössen-Delta > 95. Perz. (1235 Std.): 1 Tag danach nur 44 % höher, Ø −0,42 % (normal "
-          "−0,04 %), nach 7 Tagen Ø −1,1 % (normal −0,3 %). Anzahl-Delta > 90. Perz.: ähnlich, schwächer. Gespiegelt "
-          "(Delta < 5. bzw. 10. Perz., unterlongt): KEIN bullischer Vorteil (1 Tag 53–54 % höher, Ø negativ, nach 7 "
-          "Tagen Ø −1,0 %) → nur die bärische Seite zählt."),
+          "−0,04 %), nach 3 Tagen Ø −0,43 %, nach 7 Tagen Ø −1,1 % (normal −0,3 %), nach 14 Tagen Ø −1,9 % (normal "
+          "−0,6 %). Zusätzlich Anzahl-Delta > 90. Perz.: nicht besser. Absolute Schwellen (Delta > 10k / 20k): kein "
+          "Vorteil. Gespiegelt (unterlongt) bullisch: kein Vorteil → weggelassen."),
     Model("orderbuch_1d", "1d", "Orderbuch Tages-Ratio (Spot 0–10 %)", "Beide",
           "Bid/Ask-Ratio Binance Spot (0–10 % Tiefe), Tageskerze. Dein Filter: > +0,6 = starkes Long, < −0,45 = starkes "
           "Short. Gezählt wird ab > +0,4 (Long) bzw. < −0,2 (Short) – nur dort gibt es genug Fälle für einen Test.",
@@ -386,12 +387,10 @@ def liqlevel_inputs(tf: str = "1h", bars: int = 1500, key: str | None = None, en
         h.close()
 
 
-def liqlevels(df: pd.DataFrame, hi: float = 95, lo: float = 5) -> pd.DataFrame:
-    """Modell 4 (1h): Grössen-Delta (sonst Anzahl-Delta) als 30-Tage-Perzentil. > hi = überlongt → Short (zählt);
-    < lo = unterlongt → Long (nur Anzeige, getestet ohne Vorteil)."""
+def liqlevels(df: pd.DataFrame, hi: float = 95) -> pd.DataFrame:
+    """Modell 4 (1h): Grössen-Delta (sonst Anzahl-Delta) als 30-Tage-Perzentil. > hi = überlongt → Short."""
     d = df.copy()
     base = "size_delta" if "size_delta" in d else "count_delta"
     d["p_liq"] = _pct(d[base])
     d["sig_short"] = d["p_liq"] > hi
-    d["sig_long"] = d["p_liq"] < lo
     return d

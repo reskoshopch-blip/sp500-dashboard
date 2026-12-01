@@ -423,6 +423,9 @@ def cvd_chart(d: pd.DataFrame, mode: str, cl: str, cs: str, future: pd.DataFrame
     return fig
 
 
+LIQ_GAP = 12      # Stunden: eine überlongte Phase = ein Signal
+
+
 def liqlevel_view(m: ks.Model, ctx: dict) -> int | None:
     st.subheader(f"Modell 4 · {m.name}")
     st.caption(m.rule)
@@ -449,6 +452,7 @@ def liqlevel_view(m: ks.Model, ctx: dict) -> int | None:
     px = kl.copy()
     px["ts"] = pd.to_datetime(px["ts"], utc=True)
     d = ks.liqlevels(raw).join(px.set_index("ts")[["open", "high", "low", "close"]], how="inner")
+    d["sig_red"] = _episodes(d["sig_short"], LIQ_GAP)
     if "size_delta" not in d:
         st.warning("Grössen-Delta nicht verfügbar – Ersatz: Anzahl-Delta.")
     full, future = d, pd.DataFrame()
@@ -459,30 +463,22 @@ def liqlevel_view(m: ks.Model, ctx: dict) -> int | None:
             return None
     last = d.iloc[-1]
     vote = -1 if last["sig_short"] else None
+    ptxt = f"Grössen-Delta-Perzentil {last['p_liq']:.0f}" if pd.notna(last["p_liq"]) else ""
     if vote == -1:
-        st.error(f"**🔴 SHORT – Markt stark überlongt** · Delta-Perzentil {last['p_liq']:.0f}")
-    elif last["sig_long"]:
-        st.info(f"**⚪ Stark unterlongt (Perzentil {last['p_liq']:.0f})** – deine bullische Lesart; im Test ohne "
-                "Vorteil, zählt darum nicht.")
+        st.error(f"**🔴 SHORT – Markt stark überlongt** · {ptxt}")
     else:
-        st.info(f"**⚪ Neutral** · Delta-Perzentil {last['p_liq']:.0f}" if pd.notna(last["p_liq"]) else "**⚪ Neutral**")
+        st.info(f"**⚪ Kein Signal** · {ptxt}")
     span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=1, horizontal=True, key="ks_span4")
     view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
     plot(liq_chart(view, theme_mode(), future.head(48) if (replay and show_future) else None), key="ks_liq_chart")
     st.markdown("##### Test")
     st.caption("**Hyblock, 2 Jahre:** " + m.tested)
-    rows = []
-    for col, side, nm in (("sig_short", "Short", "überlongt (> 95.)"), ("sig_long", "Long", "unterlongt (< 5.)")):
-        for r in ks.evaluate(d[col], d["close"], d["high"], d["low"], side=side):
-            rows.append({"Zustand": nm, "Richtung": side, **r})
-    ev = pd.DataFrame(rows)
+    ev = pd.DataFrame(ks.evaluate(d["sig_red"], d["close"], d["high"], d["low"], side="Short"))
+    st.caption("Mit den geladenen Daten (ca. 2 Monate), je Phase ein Signal.")
     st.dataframe(ev, hide_index=True, width="stretch", key="ks_liq_ev",
-                 column_config={k: PCT for k in ev.columns if k not in ("Zustand", "Richtung", "Horizont", "Signale")})
+                 column_config={k: PCT for k in ev.columns if k not in ("Horizont", "Signale")})
     if replay:
-        dd = d.assign(ss=_episodes(d["sig_short"]), sl=_episodes(d["sig_long"]))
-        ff = full.assign(ss=_episodes(full["sig_short"]), sl=_episodes(full["sig_long"]))
-        signal_table(ff, dd, cut, show_future, "ss", "Short", "ks_t6")
-        signal_table(ff, dd, cut, show_future, "sl", "Long", "ks_t7")
+        signal_table(full, d, cut, show_future, "sig_red", "Short", "ks_t6")
     with st.expander("Datenquelle"):
         st.write(meta.get("info", {}))
     return vote
@@ -495,21 +491,19 @@ def liq_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) ->
     fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=heights)
     fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
                                  name="BTCUSDT", increasing_line_color=GREEN, decreasing_line_color=RED), row=1, col=1)
-    for col, color in (("sig_short", RED), ("sig_long", "#7f8c8d")):
-        for t in d.index[_episodes(d[col])]:
-            fig.add_vrect(x0=t - pd.Timedelta(minutes=30), x1=t + pd.Timedelta(minutes=30), fillcolor=color,
-                          opacity=0.45, line_width=0, row="all", col=1)
+    shapes = [dict(type="rect", xref="x", yref="paper", x0=t - pd.Timedelta(minutes=40),
+                   x1=t + pd.Timedelta(minutes=40), y0=0, y1=1, fillcolor=RED, opacity=0.55, line_width=0,
+                   layer="below") for t in d.index[d["sig_red"]]]
     r = 2
     for col in panels:
         v = d[col].fillna(0)
-        nm = "Grössen-Delta (Long − Short)" if col == "size_delta" else "Anzahl-Delta (Long − Short Levels)"
+        nm = "Grössen-Delta (Long − Short)" if col == "size_delta" else "Anzahl-Delta (Long − Short)"
         fig.add_trace(go.Bar(x=d.index, y=v, name=nm, marker_color=[GREEN if x >= 0 else RED for x in v]), row=r, col=1)
         fig.update_yaxes(title_text="Grösse Δ" if col == "size_delta" else "Anzahl Δ", row=r, col=1)
         r += 1
-    fig.add_trace(go.Scatter(x=d.index, y=d["p_liq"], name="Delta-Perzentil (30 T)", line=dict(color="#fab219")),
-                  row=r, col=1)
-    for y in (95, 5):
-        fig.add_hline(y=y, line=dict(color=RED if y > 50 else "#7f8c8d", dash="dash", width=1), row=r, col=1)
+    fig.add_trace(go.Scatter(x=d.index, y=d["p_liq"], name="Grössen-Delta-Perzentil (30 T)",
+                             line=dict(color="#fab219")), row=r, col=1)
+    fig.add_hline(y=95, line=dict(color=RED, dash="dash", width=1), row=r, col=1)
     fig.update_yaxes(title_text="Perz.", range=[0, 100], row=r, col=1)
     if future is not None and len(future):
         fig.add_trace(go.Candlestick(x=future.index, open=future["open"], high=future["high"], low=future["low"],
@@ -517,8 +511,8 @@ def liq_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) ->
                                      increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"), row=1, col=1)
         fig.add_vline(x=d.index[-1], line=dict(color="#fab219", width=2, dash="dash"))
     fig.update_xaxes(rangeslider_visible=False)
-    base_layout(fig, mode, "BTC 1h – rot = überlongt (Short), grau = unterlongt (nur Info)", height=820)
-    fig.update_layout(legend=dict(orientation="h", y=-0.06), bargap=0)
+    base_layout(fig, mode, "BTC 1h – rot = Markt stark überlongt (Short), eine Phase = ein Balken", height=820)
+    fig.update_layout(legend=dict(orientation="h", y=-0.06), bargap=0, shapes=list(fig.layout.shapes) + shapes)
     return fig
 
 
