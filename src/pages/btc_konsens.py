@@ -226,9 +226,12 @@ def chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -> go.
     fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
                                  name="BTCUSDT", increasing_line_color=GREEN, decreasing_line_color=RED), row=1, col=1)
     s = d[d["sig_long"]]
+    for t in s.index:      # grüner Balken über alle Panels, eine Kerze breit
+        fig.add_vrect(x0=t - pd.Timedelta(minutes=30), x1=t + pd.Timedelta(minutes=30), fillcolor=GREEN,
+                      opacity=0.45, line_width=0, row="all", col=1)
     if len(s):
-        fig.add_trace(go.Scatter(x=s.index, y=s["low"] * 0.993, mode="markers", name="Kapitulations-Boden",
-                                 marker=dict(symbol="star", size=15, color=GREEN, line=dict(width=1, color="white"))),
+        fig.add_trace(go.Scatter(x=[s.index[0]], y=[s["close"].iloc[0]], mode="markers", name="Kapitulations-Boden",
+                                 marker=dict(symbol="square", size=10, color=GREEN), visible="legendonly"),
                       row=1, col=1)
     for row, col, nm, colfun in ((2, "oi_delta", "OI-Delta", lambda v: GREEN if v >= 0 else RED),
                                  (3, "vol_delta", "Volume-Delta", lambda v: GREEN if v >= 0 else RED),
@@ -242,6 +245,6 @@ def chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -> go.
                                      increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"), row=1, col=1)
         fig.add_vline(x=d.index[-1], line=dict(color="#fab219", width=2, dash="dash"))
     fig.update_xaxes(rangeslider_visible=False)
-    base_layout(fig, mode, "BTC 1h – Sterne = Kapitulations-Boden (alle drei Extreme gleichzeitig)", height=820)
+    base_layout(fig, mode, "BTC 1h – grüne Balken = Kapitulations-Boden (alle drei Extreme gleichzeitig)", height=820)
     fig.update_layout(legend=dict(orientation="h", y=-0.06), bargap=0)
     return fig
