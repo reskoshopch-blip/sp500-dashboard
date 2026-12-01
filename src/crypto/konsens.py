@@ -36,7 +36,7 @@ class Model:
     ready: bool = True
 
 
-SLOTS = {"15m": 5, "1h": 5, "4h": 5, "1d": 5}
+SLOTS = {"15m": 5, "1h": 6, "4h": 5, "1d": 5}
 MODELS: list[Model] = [
     Model("kapitulation_1h", "1h", "Kapitulations-Boden", "Long",
           "OI-Delta < 3. Perzentil · Volume-Delta < 3. Perzentil · Long-Liquidationen > 97. Perzentil (je 30 Tage) · "
@@ -74,6 +74,12 @@ MODELS: list[Model] = [
           "Noch kein 2-Jahres-Test: Hyblock kann den Indikator nicht berechnen und lange Binance-Kerzen sind von hier aus "
           "nicht abrufbar. Test-Tabelle unten mit den geladenen ~100 Tagen. Früherer Test auf der alten Seite: als "
           "Einstieg zusammen mit einem Liquiditäts-Sweep Long +0,27 R, Short mit Trendfilter +0,41 R je Trade (2R-Ziel)."),
+    Model("cvdrsi_1h", "1h", "CVD-RSI-Divergenz Kleine vs. Wale (nur Short)", "Short",
+          "RSI(14) des kumulierten CVD (Binance Perp): Kleine 0–10k > 70 UND Wale 100k–10M < 30 = die Kleinen kaufen, "
+          "die Wale verkaufen → Short. Pro Phase ein Signal (12 Std. Pause).",
+          "Von dir auf dem Hyblock-Chart erkannt (Hochs am 2.10., 5.10., 21.10., 5.11., 17.11.). Noch kein 2-Jahres-Test: "
+          "Hyblocks Backtest kann den RSI nicht auf den kumulierten CVD legen. Test-Tabelle unten mit den geladenen "
+          "~2 Monaten. Long-Seite bewusst weggelassen."),
     Model("orderbuch_1d", "1d", "Orderbuch Tages-Ratio (Spot 0–10 %)", "Beide",
           "Bid/Ask-Ratio Binance Spot (0–10 % Tiefe), Tageskerze. Dein Filter: > +0,6 = starkes Long, < −0,45 = starkes "
           "Short. Gezählt wird ab > +0,4 (Long) bzw. < −0,2 (Short) – nur dort gibt es genug Fälle für einen Test.",
@@ -435,9 +441,10 @@ WEIGHTS: dict[str, tuple[float, float, int]] = {
     "orderbuch_1h": (1, 1, 4),        # schwacher Vorteil über Stunden
     "cvd_div_1h": (2, 2, 24),         # stärkstes Modell, 1–3 Tage
     "liqlevels_1h": (1, 1, 24),
-    "umr_1h": (1, 1, 12),             # Regime-Wechsel; noch ohne Langzeit-Test → 1 Punkt       # Rot (Grün nur wenn eingeschaltet); hält lange an → nur 1 Punkt
+    "umr_1h": (1, 1, 12),
+    "cvdrsi_1h": (0, 1, 12),          # nur Short, noch ohne Langzeit-Test → 1 Punkt             # Regime-Wechsel; noch ohne Langzeit-Test → 1 Punkt       # Rot (Grün nur wenn eingeschaltet); hält lange an → nur 1 Punkt
 }
-EPISODIC = {"liqlevels_1h": 12}   # neue Phase erst nach 12 Std. ohne Signal
+EPISODIC = {"liqlevels_1h": 12, "cvdrsi_1h": 12}   # neue Phase erst nach 12 Std. ohne Signal
 THRESHOLD = 3          # kein Modell allein erreicht 3 Punkte → es braucht immer mindestens zwei Modelle
 MIN_MODELS = 2
 

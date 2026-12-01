@@ -118,10 +118,9 @@ def replay_controls() -> tuple[pd.Timestamp, bool]:
 
 def page() -> None:
     st.title("BTC Modell-Konsens")
-    st.caption("Pro Zeiteinheit 5 feste Modelle (Indikator-Kombinationen). Jedes stimmt bullish oder bärisch. "
-               "**Regel A (deine):** ab 3 von 5 bullish = bullish, sonst bärisch. **Regel B (Vergleich):** 4–5 "
-               "bullish, 0–1 bärisch, dazwischen neutral. Jedes Modell wird zuerst einzeln getestet.")
-    tabs = st.tabs([f"{tf}  ({len(ks.models_for(tf))}/5)" for tf in ks.SLOTS])
+    st.caption("Pro Zeiteinheit feste Modelle (Indikator-Kombinationen), jedes einzeln getestet. Oben im Tab der "
+               "Konsens: gewichtete Punkte, grün ab +3 / rot ab −3 und mindestens zwei Modelle einig.")
+    tabs = st.tabs([f"{tf}  ({len(ks.models_for(tf))}/{ks.SLOTS[tf]})" for tf in ks.SLOTS])
     for tab, tf in zip(tabs, ks.SLOTS):
         with tab:
             timeframe_tab(tf)
@@ -161,6 +160,9 @@ def timeframe_tab(tf: str) -> None:
         elif m.key == "umr_1h":
             st.divider()
             votes.append(umr_view(m, ctx))
+        elif m.key == "cvdrsi_1h":
+            st.divider()
+            votes.append(cvdrsi_view(m, ctx))
         elif m.key == "orderbuch_1d":
             votes.append(orderbuch_day_view(m))
     if cons_box is not None:
@@ -191,7 +193,7 @@ def konsens_view(ctx: dict) -> None:
         f"**{head}** (ab ±{ks.THRESHOLD} und mind. {ks.MIN_MODELS} Modelle einig)  \n" + " · ".join(parts))
     st.caption("Punkte: Kapitulation +1 (12 h aktiv) · Orderbuch ±1 (4 h) · CVD-Divergenz ±2 (24 h) · "
                "Liquidation-Levels rot −1 / grün +1 nur wenn eingeschaltet (24 h ab Beginn einer Phase) · "
-               "Momentum-Regime ±1 beim Wechsel (12 h). Neutral = 0. "
+               "Momentum-Regime ±1 beim Wechsel (12 h) · CVD-RSI Kleine vs. Wale −1 (12 h ab Phasenbeginn). Neutral = 0. "
                "Kein Modell erreicht allein ±3 – es braucht immer mindestens zwei.")
     span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=1, horizontal=True, key="ks_span_k")
     view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
@@ -228,7 +230,7 @@ def konsens_chart(d: pd.DataFrame, mode: str) -> go.Figure:
                                x1=g.index[-1] + pd.Timedelta(minutes=30), y0=0, y1=1, fillcolor=c, opacity=0.22,
                                line_width=0, layer="below"))
     colors = {"kapitulation_1h": "#26d9b0", "orderbuch_1h": "#8fa3d6", "cvd_div_1h": "#fab219",
-              "liqlevels_1h": "#ef5350", "umr_1h": "#c77dff"}
+              "liqlevels_1h": "#ef5350", "umr_1h": "#c77dff", "cvdrsi_1h": "#4fc3f7"}
     names = {m.key: m.name.split(" (")[0] for m in ks.MODELS}
     for k in ks.WEIGHTS:                                     # gestapelt: wer liefert die Punkte?
         if f"p_{k}" in d:
@@ -398,7 +400,7 @@ CVD_VARIANTS = {
     "B · Swing-Divergenz (neues 48-h-Hoch/Tief, Wal-CVD bestätigt nicht)": ("sw_long", "sw_short"),
     "C · Wale gegen Kleine (nur Info)": ("wr_long", "wr_short"),
     "D · CVD-RSI: Spot vs. Gesamtmarkt (70/30)": ("rd_long", "rd_short"),
-    "E · CVD-RSI: Kleine 0–10k vs. Wale 100k–10M (70/30)": ("re_long", "re_short"),
+    "E · CVD-RSI: Kleine 0–10k vs. Wale 100k–10M (= Modell 6)": ("re_long", "re_short"),
 }
 
 
@@ -441,8 +443,7 @@ def cvd_view(m: ks.Model, ctx: dict) -> int | None:
             return None
     last = d.iloc[-1]
     cnt = st.multiselect("Zusätzlich im Konsens mitzählen (noch ohne Langzeit-Test)",
-                         [n for n in ("D · Spot vs. Gesamtmarkt", "E · Kleine vs. Wale")
-                          if ("rd_long" if n.startswith("D") else "re_long") in d], key="ks_cvd_extra")
+                         [n for n in ("D · Spot vs. Gesamtmarkt",) if "rd_long" in d], key="ks_cvd_extra")
     for n in cnt:
         a, b = ("rd_long", "rd_short") if n.startswith("D") else ("re_long", "re_short")
         d = d.assign(sig_long=d["sig_long"] | d[a], sig_short=d["sig_short"] | d[b])
@@ -718,6 +719,91 @@ def umr_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) ->
     fig.update_xaxes(rangeslider_visible=False)
     base_layout(fig, mode, "BTC 1h – Universal Momentum Regime: grün/rot = Regime, gelb = Wechsel", height=640)
     fig.update_layout(legend=dict(orientation="h", y=-0.08))
+    return fig
+
+
+def cvdrsi_view(m: ks.Model, ctx: dict) -> int | None:
+    st.subheader(f"Modell 6 · {m.name}")
+    st.caption(m.rule)
+    if not hb.api_key():
+        st.info("Braucht den Hyblock-Schlüssel.")
+        return None
+    replay, cut, show_future = ctx["replay"], ctx["cut"], ctx["future"]
+    bucket = int(time.time() // 300)
+    with st.spinner("Lade CVD je Ordergrösse …"):
+        if replay:
+            end_s = min(int(cut.timestamp()) + 72 * 3600, int(time.time()))
+            kl, e1 = _klines_end("1h", 100, end_s * 1000)
+            res, e2 = _cvd_end("1h", 1500, end_s)
+        else:
+            kl, e1 = _klines("1h", 100, bucket)
+            res, e2 = _cvd("1h", 1500, bucket)
+    if e1 or kl is None or kl.empty:
+        st.error(f"Binance-Kurse nicht abrufbar: {e1}")
+        return None
+    if e2 or res is None or res[0].empty:
+        st.error(f"Hyblock-CVD nicht abrufbar: {e2}")
+        return None
+    raw, meta = res
+    if "vd_retail" not in raw or "vd_whale" not in raw:
+        st.warning("Die Grössen-Gruppen 0–10k / 100k–10M liefert die API gerade nicht – Modell 6 braucht beide.")
+        return None
+    px = kl.copy()
+    px["ts"] = pd.to_datetime(px["ts"], utc=True)
+    raw = raw.join(px.set_index("ts")[["open", "high", "low", "close"]], how="inner")
+    d = ks.cvd_divergenz(raw, raw["close"], raw["low"], raw["high"])
+    d = d.assign(sig_short=d["re_short"], sig_long=False)
+    d["sig_red"] = _episodes(d["sig_short"], 12)
+    full, future = d, pd.DataFrame()
+    if replay:
+        future, d = d[d.index > cut], d[d.index <= cut]
+        if d.empty:
+            st.warning("Für diesen Zeitpunkt gibt es keine Daten.")
+            return None
+    last = d.iloc[-1]
+    vote = -1 if last["sig_short"] else None
+    rtxt = f"RSI Kleine {last['rsi_retail']:.0f} · RSI Wale {last['rsi_whale']:.0f}"
+    if vote == -1:
+        st.error(f"**🔴 SHORT – Kleine kaufen, Wale verkaufen** · {rtxt}")
+    else:
+        st.info(f"**⚪ Kein Signal** · {rtxt}")
+    span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=1, horizontal=True, key="ks_span6")
+    view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
+    plot(cvdrsi_chart(view, theme_mode(), future.head(48) if (replay and show_future) else None), key="ks_cvdrsi_chart")
+    st.markdown("##### Test")
+    st.caption(m.tested)
+    ev = pd.DataFrame(ks.evaluate(d["sig_red"], d["close"], d["high"], d["low"], horizons=(4, 12, 24, 72), side="Short"))
+    st.caption(f"Mit den geladenen Daten ({len(d)} Std. ≈ {len(d) / 24:.0f} Tage), je Phase ein Signal.")
+    st.dataframe(ev, hide_index=True, width="stretch", key="ks_cvdrsi_ev",
+                 column_config={k: PCT for k in ev.columns if k not in ("Horizont", "Signale")})
+    if replay:
+        signal_table(full, d, cut, show_future, "sig_red", "Short", "ks_t10")
+    ctx.setdefault("series", {})[m.key] = d
+    return vote
+
+
+def cvdrsi_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -> go.Figure:
+    fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.5, 0.25, 0.25])
+    fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
+                                 name="BTCUSDT", increasing_line_color=GREEN, decreasing_line_color=RED), row=1, col=1)
+    shapes = [dict(type="rect", xref="x", yref="paper", x0=t - pd.Timedelta(minutes=40),
+                   x1=t + pd.Timedelta(minutes=40), y0=0, y1=1, fillcolor=RED, opacity=0.55, line_width=0,
+                   layer="below") for t in d.index[d["sig_red"]]]
+    for r, col, nm, c in ((2, "rsi_retail", "CVD-RSI Kleine 0–10k", "#4fc3f7"),
+                          (3, "rsi_whale", "CVD-RSI Wale 100k–10M", "#ff8a65")):
+        fig.add_trace(go.Scatter(x=d.index, y=d[col], name=nm, line=dict(color=c, width=1.2)), row=r, col=1)
+        fig.add_hrect(y0=30, y1=70, fillcolor="#ef5350", opacity=0.08, line_width=0, row=r, col=1)
+        for y in (70, 30):
+            fig.add_hline(y=y, line=dict(color="#8a8a8a", dash="dash", width=1), row=r, col=1)
+        fig.update_yaxes(title_text="Kleine" if r == 2 else "Wale", range=[0, 100], row=r, col=1)
+    if future is not None and len(future):
+        fig.add_trace(go.Candlestick(x=future.index, open=future["open"], high=future["high"], low=future["low"],
+                                     close=future["close"], name="danach (Zukunft)", opacity=0.45,
+                                     increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"), row=1, col=1)
+        fig.add_vline(x=d.index[-1], line=dict(color="#fab219", width=2, dash="dash"))
+    fig.update_xaxes(rangeslider_visible=False)
+    base_layout(fig, mode, "BTC 1h – rot = Kleine kaufen (RSI > 70), Wale verkaufen (RSI < 30)", height=820)
+    fig.update_layout(legend=dict(orientation="h", y=-0.06), shapes=list(fig.layout.shapes) + shapes)
     return fig
 
 

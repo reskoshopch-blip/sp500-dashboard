@@ -303,3 +303,15 @@ def test_cvd_rsi_variant_e_size_buckets():
     close = pd.Series(100.0, index=idx)
     d = ks.cvd_divergenz(df, close, close, close)
     assert d["re_long"].iloc[85:100].any() and not d["re_short"].iloc[85:100].any()
+
+
+def test_model6_short_only_in_konsens():
+    import pandas as pd
+    from src.crypto import konsens as ks
+    assert ks.SLOTS["1h"] == 6 and len(ks.models_for("1h")) == 6
+    idx = pd.date_range("2026-01-01", periods=50, freq="h", tz="UTC")
+    base = pd.DataFrame({"close": 100.0, "high": 101.0, "low": 99.0}, index=idx)
+    m6 = base.assign(sig_long=True, sig_short=False)
+    m6.loc[idx[10:30], "sig_short"] = True
+    d = ks.konsens_score({"cvdrsi_1h": m6})
+    assert (d["score"] <= 0).all() and d.loc[idx[10], "score"] == -1 and d.loc[idx[22], "score"] == 0
