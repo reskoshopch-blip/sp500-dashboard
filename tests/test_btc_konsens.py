@@ -180,7 +180,8 @@ def test_liqlevels_delta_and_signals(monkeypatch):
     assert d.attrs["info"]["liquidationLevelSize"] == "ok"
     assert np.allclose(d["size_delta"].values, 2 * np.sin(np.arange(900) / 20))
     s = ks.liqlevels(d)
-    assert s["sig_short"].any() and "sig_long" not in s
+    assert s["sig_short"].any() and s["sig_long"].any()
+    assert not (s["sig_short"] & s["sig_long"]).any()
 
 
 def test_paged_clamps_history():
