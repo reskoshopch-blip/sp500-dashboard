@@ -300,7 +300,8 @@ def cvd_divergenz(df: pd.DataFrame, close: pd.Series, low: pd.Series, high: pd.S
     B Swing-Divergenz: Kurs macht neues 48-h-Tief, Wal-CVD 24 h aber kein neues Tief (höheres Tief) → Long; spiegelbildlich Short.
     C Wale gegen Kleine: Wale kaufen, Kleine verkaufen (24 h) → Long; umgekehrt Short (ohne Kursbedingung kein Vorteil).
     D CVD-RSI-Divergenz: RSI(14) des kumulierten CVD (alle Grössen) – Spot > 70 & Gesamt (Spot+Perp) < 30 → Short;
-      Spot < 30 & Gesamt > 70 → Long."""
+      Spot < 30 & Gesamt > 70 → Long.
+    E CVD-RSI nach Ordergrösse: Kleine (0–10k) > 70 & Wale (100k–10M) < 30 → Short; umgekehrt Long."""
     d = df.copy()
     w = d["vd_whale"] if "vd_whale" in d else d["vd_all"]
     d["whale24"] = w.rolling(win, min_periods=win).sum()
@@ -327,6 +328,11 @@ def cvd_divergenz(df: pd.DataFrame, close: pd.Series, low: pd.Series, high: pd.S
         d["rsi_all"] = hb.rsi((d["vd_spot"].fillna(0) + d["vd_all"].fillna(0)).cumsum(), rsi_len)
         d["rd_short"] = (d["rsi_spot"] > rsi_hi) & (d["rsi_all"] < rsi_lo)   # Spot kauft, Gesamtmarkt (Perps) verkauft
         d["rd_long"] = (d["rsi_spot"] < rsi_lo) & (d["rsi_all"] > rsi_hi)    # Spot verkauft, Gesamtmarkt kauft
+    if "vd_retail" in d and "vd_whale" in d:   # E: CVD-RSI nach Ordergrösse – Kleine 0–10k vs. Wale 100k–10M
+        d["rsi_retail"] = hb.rsi(d["vd_retail"].fillna(0).cumsum(), rsi_len)
+        d["rsi_whale"] = hb.rsi(d["vd_whale"].fillna(0).cumsum(), rsi_len)
+        d["re_short"] = (d["rsi_retail"] > rsi_hi) & (d["rsi_whale"] < rsi_lo)   # Kleine kaufen, Wale verkaufen
+        d["re_long"] = (d["rsi_retail"] < rsi_lo) & (d["rsi_whale"] > rsi_hi)    # Kleine verkaufen, Wale kaufen
     return d
 
 

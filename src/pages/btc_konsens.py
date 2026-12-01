@@ -398,6 +398,7 @@ CVD_VARIANTS = {
     "B · Swing-Divergenz (neues 48-h-Hoch/Tief, Wal-CVD bestätigt nicht)": ("sw_long", "sw_short"),
     "C · Wale gegen Kleine (nur Info)": ("wr_long", "wr_short"),
     "D · CVD-RSI: Spot vs. Gesamtmarkt (70/30)": ("rd_long", "rd_short"),
+    "E · CVD-RSI: Kleine 0–10k vs. Wale 100k–10M (70/30)": ("re_long", "re_short"),
 }
 
 
@@ -439,11 +440,13 @@ def cvd_view(m: ks.Model, ctx: dict) -> int | None:
             st.warning("Für diesen Zeitpunkt gibt es keine Daten.")
             return None
     last = d.iloc[-1]
-    use_d = "rd_long" in d and st.toggle("Art D (CVD-RSI Spot vs. Gesamtmarkt) im Konsens mitzählen – noch ohne Langzeit-Test",
-                                         key="ks_cvd_d")
-    if use_d:
-        d = d.assign(sig_long=d["sig_long"] | d["rd_long"], sig_short=d["sig_short"] | d["rd_short"])
-        last = d.iloc[-1]
+    cnt = st.multiselect("Zusätzlich im Konsens mitzählen (noch ohne Langzeit-Test)",
+                         [n for n in ("D · Spot vs. Gesamtmarkt", "E · Kleine vs. Wale")
+                          if ("rd_long" if n.startswith("D") else "re_long") in d], key="ks_cvd_extra")
+    for n in cnt:
+        a, b = ("rd_long", "rd_short") if n.startswith("D") else ("re_long", "re_short")
+        d = d.assign(sig_long=d["sig_long"] | d[a], sig_short=d["sig_short"] | d[b])
+    last = d.iloc[-1]
     vote = 1 if last["sig_long"] else (-1 if last["sig_short"] else None)
     box = st.success if vote == 1 else st.error if vote == -1 else st.info
     wtxt = f"Wal-CVD 24 h {last['whale24'] / 1e6:+.1f} Mio." if pd.notna(last["whale24"]) else ""
@@ -484,7 +487,8 @@ def cvd_view(m: ks.Model, ctx: dict) -> int | None:
 def cvd_chart(d: pd.DataFrame, mode: str, cl: str, cs: str, future: pd.DataFrame | None = None) -> go.Figure:
     has_r = "acvd_retail" in d
     has_rsi = "rsi_spot" in d
-    rows = (4 if has_r else 3) + (1 if has_rsi else 0)
+    has_rsi2 = "rsi_retail" in d
+    rows = (4 if has_r else 3) + int(has_rsi) + int(has_rsi2)
     heights = [0.42] + [0.58 / (rows - 1)] * (rows - 1)
     fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=heights)
     fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
@@ -510,14 +514,24 @@ def cvd_chart(d: pd.DataFrame, mode: str, cl: str, cs: str, future: pd.DataFrame
         fig.add_hrect(y0=30, y1=70, fillcolor="#ef5350", opacity=0.08, line_width=0, row=r, col=1)
         for y in (70, 30):
             fig.add_hline(y=y, line=dict(color="#8a8a8a", dash="dash", width=1), row=r, col=1)
-        fig.update_yaxes(title_text="CVD-RSI", range=[0, 100], row=r, col=1)
+        fig.update_yaxes(title_text="RSI Spot/Ges.", range=[0, 100], row=r, col=1)
+        r += 1
+    if has_rsi2:
+        fig.add_trace(go.Scatter(x=d.index, y=d["rsi_retail"], name="CVD-RSI Kleine 0–10k",
+                                 line=dict(color="#4fc3f7", width=1.2)), row=r, col=1)
+        fig.add_trace(go.Scatter(x=d.index, y=d["rsi_whale"], name="CVD-RSI Wale 100k–10M",
+                                 line=dict(color="#ff8a65", width=1.2)), row=r, col=1)
+        fig.add_hrect(y0=30, y1=70, fillcolor="#ef5350", opacity=0.08, line_width=0, row=r, col=1)
+        for y in (70, 30):
+            fig.add_hline(y=y, line=dict(color="#8a8a8a", dash="dash", width=1), row=r, col=1)
+        fig.update_yaxes(title_text="RSI Kl./Wale", range=[0, 100], row=r, col=1)
     if future is not None and len(future):
         fig.add_trace(go.Candlestick(x=future.index, open=future["open"], high=future["high"], low=future["low"],
                                      close=future["close"], name="danach (Zukunft)", opacity=0.45,
                                      increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"), row=1, col=1)
         fig.add_vline(x=d.index[-1], line=dict(color="#fab219", width=2, dash="dash"))
     fig.update_xaxes(rangeslider_visible=False)
-    base_layout(fig, mode, "BTC 1h – grün = bullische Divergenz, rot = bärische Divergenz", height=980 if has_rsi else 820)
+    base_layout(fig, mode, "BTC 1h – grün = bullische Divergenz, rot = bärische Divergenz", height=820 + 160 * (int(has_rsi) + int(has_rsi2)))
     fig.update_layout(legend=dict(orientation="h", y=-0.06), bargap=0)
     return fig
 

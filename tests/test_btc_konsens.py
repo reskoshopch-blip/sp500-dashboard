@@ -287,3 +287,19 @@ def test_cvd_rsi_divergence_variant_d():
     d = ks.cvd_divergenz(df, close, close, close)
     assert d["rd_short"].iloc[85:100].any() and not d["rd_long"].iloc[85:100].any()
     assert d["rsi_spot"].iloc[95] > 70 and d["rsi_all"].iloc[95] < 30
+
+
+def test_cvd_rsi_variant_e_size_buckets():
+    import numpy as np
+    import pandas as pd
+    from src.crypto import konsens as ks
+    n = 120
+    idx = pd.date_range("2026-01-01", periods=n, freq="h", tz="UTC")
+    rng = np.random.default_rng(2)
+    df = pd.DataFrame({"vd_all": rng.normal(0, 1, n), "vd_whale": rng.normal(0, 1, n),
+                       "vd_retail": rng.normal(0, 1, n)}, index=idx)
+    df.iloc[80:100, df.columns.get_loc("vd_retail")] = -5.0    # Kleine verkaufen
+    df.iloc[80:100, df.columns.get_loc("vd_whale")] = 5.0      # Wale kaufen
+    close = pd.Series(100.0, index=idx)
+    d = ks.cvd_divergenz(df, close, close, close)
+    assert d["re_long"].iloc[85:100].any() and not d["re_short"].iloc[85:100].any()
