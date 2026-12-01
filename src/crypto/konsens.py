@@ -1,0 +1,174 @@
+"""BTC Modell-Konsens: pro Zeiteinheit 5 feste Modelle (Indikator-Kombinationen), jedes stimmt bullish/bärisch.
+
+Regel (Jonas): ab 3 von 5 bullish = bullish, sonst bärisch. Zum Vergleich Variante B mit Puffer (4–5 bullish,
+0–1 bärisch, sonst neutral). Modelle werden einzeln eingetragen und einzeln getestet, bevor sie zählen.
+
+Modell 1 (1h, Long) – «Kapitulations-Boden»: Open-Interest-Delta extrem negativ (Positionen werden geschlossen),
+Volume-Delta extrem negativ (aggressive Verkäufe) und Long-Liquidationen extrem hoch – alle drei gleichzeitig,
+gemessen als Perzentil der letzten 30 Tage (720 Stunden). Hyblock-Test (BTC, 2 Jahre, Binance): 131 Stunden;
+kurzfristiger Rebound (nach 1 h Ø beste Bewegung +1,8 % vs. schlechteste −1,1 %, Ø +0,26 % nach 1 Tag vs.
+−0,04 % normal), nach 7 Tagen aber kein Vorteil (−1,05 %) → Signal für einen schnellen Bounce, kein Trend-Boden.
+Gespiegelt als Top (OI-Delta tief, Volume-Delta hoch, Short-Liquidationen hoch) funktionierte es NICHT.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+
+from src.crypto import hyblock_api as hb
+
+PCT_WIN = 720
+
+
+@dataclass
+class Model:
+    key: str
+    tf: str
+    name: str
+    side: str            # "Long", "Short" oder "Beide"
+    rule: str
+    tested: str = ""
+    needs_hyblock: bool = True
+    ready: bool = True
+
+
+SLOTS = {"15m": 5, "1h": 5, "4h": 5, "1d": 5}
+MODELS: list[Model] = [
+    Model("kapitulation_1h", "1h", "Kapitulations-Boden", "Long",
+          "OI-Delta < 3. Perzentil · Volume-Delta < 3. Perzentil · Long-Liquidationen > 97. Perzentil (je 30 Tage)",
+          "Hyblock 2 J.: 131 Std. · 1 h danach beste Bewegung Ø +1,8 % vs. schlechteste −1,1 % · nach 1 Tag "
+          "Ø +0,26 % (normal −0,04 %) · nach 7 Tagen kein Vorteil → schneller Bounce, kein Trend-Boden. "
+          "Gespiegelt als Top: kein Vorteil."),
+]
+
+
+def models_for(tf: str) -> list[Model]:
+    return [m for m in MODELS if m.tf == tf]
+
+
+def _pct(s: pd.Series, win: int = PCT_WIN) -> pd.Series:
+    """Perzentil (0–100) des aktuellen Werts innerhalb der letzten `win` Kerzen (nur Vergangenheit + jetzt)."""
+    def f(a):
+        h, x = a[:-1], a[-1]
+        h = h[~np.isnan(h)]
+        return float((h < x).mean() * 100 + (h == x).mean() * 50) if len(h) >= 50 else np.nan
+    return s.rolling(win, min_periods=60).apply(f, raw=True)
+
+
+def _paged(h: hb.Hyblock, path: str, tf: str, start: int, end: int, **params) -> pd.DataFrame:
+    """Holt eine Zeitreihe seitenweise (max. 1000 Kerzen je Abfrage)."""
+    step = hb.TF_SECONDS[tf]
+    frames, cur = [], start
+    while cur < end:
+        js = h.get(path, coin="BTC", timeframe=tf, limit=1000, sort="asc", startTime=cur,
+                   endTime=min(end, cur + step * 1000), **params)
+        d = hb._frame(js)
+        if d.empty:
+            cur += step * 1000
+            continue
+        frames.append(d)
+        last = int(d.index.max().timestamp())
+        if last <= cur:
+            break
+        cur = last + step
+    if not frames:
+        return pd.DataFrame()
+    out = pd.concat(frames)
+    return out[~out.index.duplicated(keep="last")].sort_index()
+
+
+def _num(d: pd.DataFrame, names: tuple[str, ...]) -> pd.Series | None:
+    for n in names:
+        if n in d:
+            return pd.to_numeric(d[n], errors="coerce")
+    num = d.select_dtypes("number")
+    return num.iloc[:, 0] if num.shape[1] else None
+
+
+def hyblock_inputs(tf: str = "1h", bars: int = 1500, key: str | None = None, end: int | None = None) -> pd.DataFrame:
+    """OI-Delta, Volume-Delta (alle Grössen) und Long-/Short-Liquidationen von Binance-Perp als ein DataFrame."""
+    h = hb.Hyblock(key)
+    end = end or int(time.time())
+    start = end - hb.TF_SECONDS[tf] * (bars + PCT_WIN)
+    try:
+        out = {}
+        try:
+            d = _paged(h, "openInterestDelta", tf, start, end, exchange=hb.PERP_EX)
+            s = _num(d, ("openInterestDelta", "delta", "oiDelta", "value"))
+        except Exception:  # noqa: BLE001
+            s = None
+        if s is None or s.dropna().empty:            # Ausweichen: Open Interest laden und selbst differenzieren
+            d = _paged(h, "openInterest", tf, start, end, exchange=hb.PERP_EX)
+            oi = _num(d, ("close", "openInterest", "oi", "value", "total"))
+            s = oi.diff() if oi is not None else None
+        if s is not None:
+            out["oi_delta"] = s
+        d = _paged(h, "volumeDelta", tf, start, end, exchange=hb.PERP_EX, bucket="all", advanceFilter="none")
+        v = _num(d, ("volumeDelta", "delta", "value"))
+        if v is not None:
+            out["vol_delta"] = v
+        d = _paged(h, "liquidation", tf, start, end, exchange=hb.PERP_EX, bucket="all", marketTypes="all",
+                   advanceFilter="none")
+        if "longLiquidation" in d:
+            out["liq_long"] = pd.to_numeric(d["longLiquidation"], errors="coerce")
+        if "shortLiquidation" in d:
+            out["liq_short"] = pd.to_numeric(d["shortLiquidation"], errors="coerce")
+        return pd.DataFrame(out).sort_index()
+    finally:
+        h.close()
+
+
+def kapitulation(df: pd.DataFrame, lo: float = 3, hi: float = 97) -> pd.DataFrame:
+    """Modell 1 (1h): Kapitulations-Boden. df braucht oi_delta, vol_delta, liq_long (+ optional liq_short)."""
+    d = df.copy()
+    d["p_oi"] = _pct(d["oi_delta"])
+    d["p_vd"] = _pct(d["vol_delta"])
+    d["p_ll"] = _pct(d["liq_long"].fillna(0))
+    d["sig_long"] = (d["p_oi"] < lo) & (d["p_vd"] < lo) & (d["p_ll"] > hi)
+    if "liq_short" in d:   # gespiegelte Top-Variante – nur zur Anzeige, getestet ohne Vorteil
+        d["p_ls"] = _pct(d["liq_short"].fillna(0))
+        d["sig_top"] = (d["p_oi"] < lo) & (d["p_vd"] > hi) & (d["p_ls"] > hi)
+    return d
+
+
+def evaluate(sig: pd.Series, close: pd.Series, high: pd.Series, low: pd.Series,
+             horizons=(1, 4, 24), side: str = "Long") -> list[dict]:
+    """Was folgte auf das Signal? Episoden (Wiederholungen innerhalb von 4 Kerzen = eine), je Horizont:
+    Anteil richtig, Ø Rendite, Ø beste und schlechteste Zwischenbewegung – verglichen mit jeder beliebigen Kerze."""
+    sign = 1 if side == "Long" else -1
+    s = sig.reindex(close.index).fillna(False).astype(bool).to_numpy()
+    idx, last = [], -10**9
+    for i in np.flatnonzero(s):
+        if i - last >= 4:
+            idx.append(i)
+        last = i
+    rows = []
+    for hzn in horizons:
+        fwd = (close.shift(-hzn) / close - 1) * sign
+        best = ((high[::-1].rolling(hzn, min_periods=1).max()[::-1].shift(-1) / close - 1) if side == "Long"
+                else -(low[::-1].rolling(hzn, min_periods=1).min()[::-1].shift(-1) / close - 1))
+        worst = ((low[::-1].rolling(hzn, min_periods=1).min()[::-1].shift(-1) / close - 1) if side == "Long"
+                 else -(high[::-1].rolling(hzn, min_periods=1).max()[::-1].shift(-1) / close - 1))
+        e = fwd.iloc[idx].dropna()
+        rows.append({"Horizont": f"{hzn} Kerze(n)", "Signale": int(len(e)),
+                     "Richtig": float((e > 0).mean()) if len(e) else np.nan,
+                     "Basis richtig": float((fwd.dropna() > 0).mean()),
+                     "Ø Rendite": float(e.mean()) if len(e) else np.nan, "Ø Basis": float(fwd.mean()),
+                     "Ø beste Bewegung": float(best.iloc[idx].mean()) if len(idx) else np.nan,
+                     "Ø schlechteste": float(worst.iloc[idx].mean()) if len(idx) else np.nan})
+    return rows
+
+
+def vote(votes: list[int | None], rule: str = "A") -> str:
+    """votes: 1 bullish, -1 bärisch, None = Modell noch nicht vorhanden/keine Aussage.
+    A (Jonas): ab 3 bullish = bullish, sonst bärisch. B: 4–5 bullish, 0–1 bärisch (bullish gezählt), sonst neutral."""
+    bulls = sum(1 for v in votes if v == 1)
+    have = sum(1 for v in votes if v is not None)
+    if have < 5:
+        return f"unvollständig ({have}/5 Modelle)"
+    if rule == "A":
+        return "bullish" if bulls >= 3 else "bärisch"
+    return "bullish" if bulls >= 4 else ("bärisch" if bulls <= 1 else "neutral")

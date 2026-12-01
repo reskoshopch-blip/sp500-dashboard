@@ -1,0 +1,53 @@
+import httpx
+import numpy as np
+import pandas as pd
+
+from src.crypto import hyblock_api as hb
+from src.crypto import konsens as ks
+
+
+def _inputs(n=1500, seed=0):
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range("2026-01-01", periods=n, freq="1h", tz="UTC")
+    d = pd.DataFrame({"oi_delta": rng.normal(0, 1e7, n), "vol_delta": rng.normal(0, 5e7, n),
+                      "liq_long": rng.exponential(1e5, n), "liq_short": rng.exponential(1e5, n)}, index=idx)
+    for i in (900, 1200):                     # zwei Kapitulationen einbauen
+        d.iloc[i] = [-9e7, -4e8, 5e7, 0]
+    return d
+
+
+def test_kapitulation_signals():
+    d = ks.kapitulation(_inputs())
+    assert d["sig_long"].iloc[900] and d["sig_long"].iloc[1200]
+    assert d["sig_long"].sum() <= 10
+
+
+def test_evaluate_and_vote():
+    d = ks.kapitulation(_inputs())
+    c = pd.Series(60000 * np.exp(np.cumsum(np.random.default_rng(1).normal(0, 0.003, len(d)))), index=d.index)
+    rows = ks.evaluate(d["sig_long"], c, c * 1.002, c * 0.998)
+    assert rows[0]["Signale"] == 2
+    assert ks.vote([1, 1, 1, -1, -1], "A") == "bullish" and ks.vote([1, 1, -1, -1, -1], "A") == "bärisch"
+    assert ks.vote([1, 1, 1, -1, -1], "B") == "neutral" and ks.vote([1, None, 1, 1, 1], "A").startswith("unvoll")
+
+
+def test_hyblock_inputs_paging(monkeypatch):
+    now = 1_796_000_000
+    def handler(req):
+        p = req.url.path.split("/")[-1]; q = dict(req.url.params)
+        st, en = int(q["startTime"]), int(q["endTime"])
+        ts = list(range(st - st % 3600 + 3600, min(en, now), 3600))[:1000]
+        if p == "openInterestDelta":
+            return httpx.Response(404)
+        if p == "openInterest":
+            return httpx.Response(200, json={"data": [{"openDate": t, "close": 1e9 + t % 7 * 1e6} for t in ts]})
+        if p == "volumeDelta":
+            return httpx.Response(200, json={"data": [{"openDate": t, "volumeDelta": 1.0} for t in ts]})
+        if p == "liquidation":
+            return httpx.Response(200, json={"data": [{"openDate": t, "longLiquidation": 2.0, "shortLiquidation": 3.0} for t in ts]})
+        return httpx.Response(404)
+    orig = hb.Hyblock.__init__
+    monkeypatch.setattr(hb.Hyblock, "__init__", lambda self, key=None, transport=None, timeout=12: orig(self, "k", httpx.MockTransport(handler)))
+    d = ks.hyblock_inputs("1h", bars=300, end=now)
+    assert {"oi_delta", "vol_delta", "liq_long", "liq_short"} <= set(d.columns)
+    assert len(d) > 900
