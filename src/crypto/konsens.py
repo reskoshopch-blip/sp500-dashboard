@@ -87,6 +87,13 @@ MODELS: list[Model] = [
           "nach 14 Tagen 67 % höher, Ø +2,1 % (normal −0,6 %), nach 30 Tagen 81 % höher, Ø +4,5 % (normal −0,9 %). "
           "< −0,2 (79 Tage): 1 Tag danach 59 % tiefer, nach 30 Tagen 66 % tiefer, Ø −2,8 %. Bids-Überhang = Kaufzone "
           "über Wochen; Asks-Überhang schwächer bärisch."),
+    Model("boden_1d", "1d", "Boden-Zone (Angst + Funding / Wal-Positionen)", "Long",
+          "Tageskerze: Fear & Greed < 20 UND (Funding negativ ODER Kleinkonten bärisch positioniert / WPD tief) = "
+          "Boden-Zone → Long. Dreieck = starkes Signal (zusätzlich Spot-CVD 14 Tage positiv). Gier (F&G > 75) wird "
+          "nur angezeigt – kein Short-Signal.",
+          "Seit 2018 (Tagesdaten): Boden-Zone 106 Tage in 15 Phasen – 30 Tage danach in 76 % höher, Ø +11,9 % (alle "
+          "Tage: 53 %, Ø +3,6 %), 90 Tage Ø +17,6 %. Gier F&G > 75 (282 Tage): danach Ø +13 % in 30 Tagen, +40 % in "
+          "90 Tagen → KEIN Top-Signal, eher Momentum."),
 ]
 
 
@@ -440,7 +447,10 @@ WEIGHTS: dict[str, tuple[float, float, int]] = {
     "cvd_div_1h": (2, 2, 24),         # stärkstes Modell, 1–3 Tage
     "liqlevels_1h": (1, 1, 24),
     "umr_1h": (1, 1, 12),
-    "cvdrsi_1h": (0, 1, 12),          # nur Short, noch ohne Langzeit-Test → 1 Punkt             # Regime-Wechsel; noch ohne Langzeit-Test → 1 Punkt       # Rot (Grün nur wenn eingeschaltet); hält lange an → nur 1 Punkt
+    "cvdrsi_1h": (0, 1, 12),
+    # Tag (Haltedauer in Tagen)
+    "orderbuch_1d": (1, 1, 14),       # Bid/Ask-Ratio > +0,4 / < −0,2, Vorteil über Wochen
+    "boden_1d": (2, 0, 30),           # Boden-Zone, stärkster Tages-Befund          # nur Short, noch ohne Langzeit-Test → 1 Punkt             # Regime-Wechsel; noch ohne Langzeit-Test → 1 Punkt       # Rot (Grün nur wenn eingeschaltet); hält lange an → nur 1 Punkt
 }
 EPISODIC = {"liqlevels_1h": 12, "cvdrsi_1h": 12}   # neue Phase erst nach 12 Std. ohne Signal
 THRESHOLD = 3          # kein Modell allein erreicht 3 Punkte → es braucht immer mindestens zwei Modelle
@@ -499,3 +509,11 @@ def umr(px: pd.DataFrame) -> pd.DataFrame:
     d["sig_short"] = ch & (reg == -1)
     d["regime_age"] = reg.groupby((reg != reg.shift()).cumsum()).cumcount()
     return d
+
+
+def boden_zone(d: pd.DataFrame) -> pd.DataFrame:
+    """Modell 2 (1d): Boden-Zone aus der Boden-&-Top-Tabelle (Spalten boden, boden_stark, top_gier, close, fg)."""
+    out = d.copy()
+    out["sig_long"] = out["boden"].fillna(False).astype(bool)
+    out["sig_short"] = False
+    return out

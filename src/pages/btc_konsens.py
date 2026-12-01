@@ -10,6 +10,7 @@ import streamlit as st
 from plotly.subplots import make_subplots
 
 from src.components.ui import plot, theme_mode
+from src.config import get_settings
 from src.crypto import hyblock_api as hb
 from src.crypto import konsens as ks
 from src.visualization.charts import PALETTE, base_layout
@@ -144,7 +145,7 @@ def timeframe_tab(tf: str) -> None:
                                   key="ks_replay")
         if ctx["replay"]:
             ctx["cut"], ctx["future"] = replay_controls()
-    cons_box = st.container() if tf == "1h" else None
+    cons_box = st.container() if len(models) >= 2 else None
     for m in models:
         if m.key == "kapitulation_1h":
             votes.append(kapitulation_view(m, ctx))
@@ -164,15 +165,19 @@ def timeframe_tab(tf: str) -> None:
             st.divider()
             votes.append(cvdrsi_view(m, ctx))
         elif m.key == "orderbuch_1d":
-            votes.append(orderbuch_day_view(m))
+            votes.append(orderbuch_day_view(m, ctx))
+        elif m.key == "boden_1d":
+            st.divider()
+            votes.append(boden_view(m, ctx))
     if cons_box is not None:
         with cons_box:
-            konsens_view(ctx)
+            konsens_view(ctx, tf)
     elif len(models) < 2:
         st.caption("Konsens ab 2 Modellen in dieser Zeiteinheit.")
 
 
-def konsens_view(ctx: dict) -> None:
+def konsens_view(ctx: dict, tf: str = "1h") -> None:
+    daily = tf == "1d"
     st.subheader("🧭 Konsens")
     d = ks.konsens_score(ctx.get("series", {}), ctx.get("liq_green", False))
     if d.empty or "close" not in d:
@@ -191,29 +196,38 @@ def konsens_view(ctx: dict) -> None:
             f"⚪ Kein Konsens · Punkte {last['score']:+g}")
     (st.success if last["kons_long"] else st.error if last["kons_short"] else st.info)(
         f"**{head}** (ab ±{ks.THRESHOLD} und mind. {ks.MIN_MODELS} Modelle einig)  \n" + " · ".join(parts))
-    st.caption("Punkte: Kapitulation +1 (12 h aktiv) · Orderbuch ±1 (4 h) · CVD-Divergenz ±2 (24 h) · "
+    if daily:
+        st.caption("Punkte: Orderbuch-Tagesratio ±1 (14 Tage aktiv) · Boden-Zone +2 (30 Tage). Grün braucht beide "
+                   "(≥ +3, 2 Modelle) – Rot ist im Tag noch nicht möglich, weil es kein getestetes Short-Modell gibt.")
+    else:
+      st.caption("Punkte: Kapitulation +1 (12 h aktiv) · Orderbuch ±1 (4 h) · CVD-Divergenz ±2 (24 h) · "
                "Liquidation-Levels rot −1 / grün +1 nur wenn eingeschaltet (24 h ab Beginn einer Phase) · "
                "Momentum-Regime ±1 beim Wechsel (12 h) · CVD-RSI Kleine vs. Wale −1 (12 h ab Phasenbeginn). Neutral = 0. "
                "Kein Modell erreicht allein ±3 – es braucht immer mindestens zwei.")
-    span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=1, horizontal=True, key="ks_span_k")
-    view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
-    plot(konsens_chart(view, theme_mode()), key="ks_kons_chart")
+    opts = ["1 Jahr", "3 Jahre", "Alles"] if daily else ["7 Tage", "30 Tage", "Alles"]
+    span = st.radio("Zeitraum", opts, index=2 if daily else 1, horizontal=True, key=f"ks_span_k_{tf}")
+    days = (365 * int(span[0])) if (daily and span != "Alles") else (int(span.split()[0]) if span != "Alles" else 0)
+    view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=days)]
+    plot(konsens_chart(view, theme_mode(), tf), key=f"ks_kons_chart_{tf}")
     rows = []
-    starts_l, starts_s = _episodes(d["kons_long"], 12), _episodes(d["kons_short"], 12)
+    gap = 5 if daily else 12
+    hz = (7, 30, 90) if daily else (4, 24, 72)
+    starts_l, starts_s = _episodes(d["kons_long"], gap), _episodes(d["kons_short"], gap)
     for col, side, nm in ((starts_l, "Long", "🟢 Konsens Long"), (starts_s, "Short", "🔴 Konsens Short")):
-        for r in ks.evaluate(col, d["close"], d["high"], d["low"], horizons=(4, 24, 72), side=side):
+        for r in ks.evaluate(col, d["close"], d["high"], d["low"], horizons=hz, side=side):
             rows.append({"Signal": nm, "Richtung": side, **r})
     ev = pd.DataFrame(rows)
-    ev["Horizont"] = ev["Horizont"].str.replace(" Kerze(n)", " Std.", regex=False)
+    ev["Horizont"] = ev["Horizont"].str.replace(" Kerze(n)", " Tage" if daily else " Std.", regex=False)
     st.markdown("##### Test des Konsens")
-    st.caption(f"Mit den geladenen Daten ({len(d)} Std. ≈ {len(d) / 24:.0f} Tage) – je Konsens-Phase ein Signal "
-               "(neue Phase erst nach 12 Std. Pause). Noch wenige Fälle → erst mit mehr Daten aussagekräftig.")
-    st.dataframe(ev, hide_index=True, width="stretch", key="ks_kons_ev",
+    st.caption((f"Mit den geladenen Daten ({len(d)} Tage)" if daily else
+                f"Mit den geladenen Daten ({len(d)} Std. ≈ {len(d) / 24:.0f} Tage)") +
+               " – je Konsens-Phase ein Signal. Noch wenige Fälle → erst mit mehr Daten aussagekräftig.")
+    st.dataframe(ev, hide_index=True, width="stretch", key=f"ks_kons_ev_{tf}",
                  column_config={k: PCT for k in ev.columns if k not in ("Signal", "Richtung", "Horizont", "Signale")})
     st.divider()
 
 
-def konsens_chart(d: pd.DataFrame, mode: str) -> go.Figure:
+def konsens_chart(d: pd.DataFrame, mode: str, tf: str = "1h") -> go.Figure:
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.68, 0.32])
     if "open" in d:
         fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
@@ -230,7 +244,8 @@ def konsens_chart(d: pd.DataFrame, mode: str) -> go.Figure:
                                x1=g.index[-1] + pd.Timedelta(minutes=30), y0=0, y1=1, fillcolor=c, opacity=0.22,
                                line_width=0, layer="below"))
     colors = {"kapitulation_1h": "#26d9b0", "orderbuch_1h": "#8fa3d6", "cvd_div_1h": "#fab219",
-              "liqlevels_1h": "#ef5350", "umr_1h": "#c77dff", "cvdrsi_1h": "#4fc3f7"}
+              "liqlevels_1h": "#ef5350", "umr_1h": "#c77dff", "cvdrsi_1h": "#4fc3f7",
+              "orderbuch_1d": "#8fa3d6", "boden_1d": "#26d9b0"}
     names = {m.key: m.name.split(" (")[0] for m in ks.MODELS}
     for k in ks.WEIGHTS:                                     # gestapelt: wer liefert die Punkte?
         if f"p_{k}" in d:
@@ -242,7 +257,9 @@ def konsens_chart(d: pd.DataFrame, mode: str) -> go.Figure:
         fig.add_hline(y=y, line=dict(color=GREEN if y > 0 else RED, dash="dash", width=1), row=2, col=1)
     fig.update_yaxes(title_text="Punkte", row=2, col=1)
     fig.update_xaxes(rangeslider_visible=False)
-    base_layout(fig, mode, "BTC 1h – Konsens: grün = Long, rot = Short", height=620)
+    if tf == "1d":
+        fig.update_yaxes(type="log", row=1, col=1)
+    base_layout(fig, mode, f"BTC {tf} – Konsens: grün = Long, rot = Short", height=620)
     fig.update_layout(legend=dict(orientation="h", y=-0.08), bargap=0, barmode="relative",
                       shapes=list(fig.layout.shapes) + shapes)
     return fig
@@ -814,7 +831,7 @@ def cvdrsi_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None)
     return fig
 
 
-def orderbuch_day_view(m: ks.Model) -> int | None:
+def orderbuch_day_view(m: ks.Model, ctx: dict) -> int | None:
     st.subheader(f"Modell 1 · {m.name}")
     st.caption(m.rule)
     if not hb.api_key():
@@ -860,7 +877,91 @@ def orderbuch_day_view(m: ks.Model) -> int | None:
     st.caption("Mit den geladenen Daten – Episoden: Wiederholungen innerhalb von 4 Tagen zählen einmal.")
     st.dataframe(ev, hide_index=True, width="stretch", key="ks_day_ev",
                  column_config={k: PCT for k in ev.columns if k not in ("Schwelle", "Richtung", "Horizont", "Signale")})
+    ctx.setdefault("series", {})[m.key] = d
     return vote
+
+
+@st.cache_data(show_spinner=False)
+def _boden_table(mtime: float) -> pd.DataFrame:
+    d = pd.read_parquet(get_settings().data_dir / "geo" / "btc_boden_top.parquet")
+    d["d"] = pd.to_datetime(d["d"])
+    d = d.set_index("d").sort_index()
+    d.index = d.index.tz_localize("UTC") if d.index.tz is None else d.index.tz_convert("UTC")
+    return d
+
+
+def boden_view(m: ks.Model, ctx: dict) -> int | None:
+    st.subheader(f"Modell 2 · {m.name}")
+    st.caption(m.rule)
+    p = get_settings().data_dir / "geo" / "btc_boden_top.parquet"
+    if not p.exists():
+        st.info("Noch keine Tagesdaten – auf dem PC `pizza.bat` bzw. `btc_boden.bat` laufen lassen, dann erscheinen "
+                "sie nach dem Cloud-Sync hier.")
+        return None
+    d = ks.boden_zone(_boden_table(p.stat().st_mtime))
+    last = d.iloc[-1]
+    recent = d["sig_long"].tail(30).any()
+    vote = 1 if last["sig_long"] else None
+    fg = last.get("fg")
+    fgt = f" · Fear & Greed {fg:.0f}" if pd.notna(fg) else ""
+    if last["sig_long"]:
+        st.success(f"**🟢 BODEN-ZONE** ({'starkes Signal' if last.get('boden_stark') else 'Angst + Funding/WPD'}){fgt}"
+                   f" · Stand {d.index[-1]:%d.%m.%Y}")
+    elif last.get("top_gier"):
+        st.warning(f"**🟠 Gier (F&G > 75)** – nur Info, historisch kein Short-Signal{fgt} · Stand {d.index[-1]:%d.%m.%Y}")
+    else:
+        st.info(f"**⚪ Keine Boden-Zone**{fgt}" + (" · Boden-Zone in den letzten 30 Tagen (zählt im Konsens)" if recent
+                                                  else "") + f" · Stand {d.index[-1]:%d.%m.%Y}")
+    span = st.radio("Zeitraum", ["1 Jahr", "3 Jahre", "Alles"], index=2, horizontal=True, key="ks_span_b1")
+    view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=365 * int(span[0]))]
+    plot(boden_chart(view, theme_mode()), key="ks_boden_chart")
+    st.markdown("##### Test")
+    st.caption("**Seit 2018:** " + m.tested)
+    hi = d["close"]
+    rows = []
+    for col, nm in (("sig_long", "🟢 Boden-Zone"), ("boden_stark", "▲ starkes Signal")):
+        if col in d:
+            for r in ks.evaluate(d[col].fillna(False), d["close"], hi, hi, horizons=(7, 30, 90), side="Long"):
+                rows.append({"Signal": nm, **r})
+    if "top_gier" in d:
+        for r in ks.evaluate(d["top_gier"].fillna(False), d["close"], hi, hi, horizons=(7, 30, 90), side="Short"):
+            rows.append({"Signal": "🟠 Gier als Short (zum Vergleich)", **r})
+    ev = pd.DataFrame(rows).drop(columns=["Ø beste Bewegung", "Ø schlechteste"], errors="ignore")
+    ev["Horizont"] = ev["Horizont"].str.replace(" Kerze(n)", " Tage", regex=False)
+    st.dataframe(ev, hide_index=True, width="stretch", key="ks_boden_ev",
+                 column_config={k: PCT for k in ev.columns if k not in ("Signal", "Horizont", "Signale")})
+    ctx.setdefault("series", {})[m.key] = d
+    return vote
+
+
+def boden_chart(d: pd.DataFrame, mode: str) -> go.Figure:
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.7, 0.3])
+    fig.add_trace(go.Scatter(x=d.index, y=d["close"], name="BTC", line=dict(color="#e0e0e0", width=1.3)), row=1, col=1)
+    shapes = []
+    for col, c, op in (("sig_long", GREEN, 0.25), ("top_gier", RED, 0.15)):
+        if col not in d:
+            continue
+        s = d[col].fillna(False).astype(bool)
+        grp = (s != s.shift()).cumsum()
+        for _, g in d[s].groupby(grp[s]):
+            shapes.append(dict(type="rect", xref="x", yref="paper", x0=g.index[0] - pd.Timedelta(hours=12),
+                               x1=g.index[-1] + pd.Timedelta(hours=12), y0=0, y1=1, fillcolor=c, opacity=op,
+                               line_width=0, layer="below"))
+    if "boden_stark" in d and d["boden_stark"].fillna(False).any():
+        st_ = d[d["boden_stark"].fillna(False).astype(bool)]
+        fig.add_trace(go.Scatter(x=st_.index, y=st_["close"] * 0.93, mode="markers", name="Starkes Boden-Signal",
+                                 marker=dict(symbol="triangle-up", size=12, color=GREEN)), row=1, col=1)
+    if "fg" in d:
+        fig.add_trace(go.Scatter(x=d.index, y=d["fg"], name="Fear & Greed", line=dict(color="#ff7043", width=1)),
+                      row=2, col=1)
+        for y, c in ((75, RED), (20, GREEN)):
+            fig.add_hline(y=y, line=dict(color=c, dash="dash", width=1), row=2, col=1)
+        fig.update_yaxes(title_text="F&G", range=[0, 100], row=2, col=1)
+    fig.update_yaxes(type="log", title_text="BTC (log.)", row=1, col=1)
+    base_layout(fig, mode, "BTC Tag – grün = Boden-Zone (zählt), rot = Gier (nur Info), Dreieck = starkes Signal",
+                height=640)
+    fig.update_layout(legend=dict(orientation="h", y=-0.1), shapes=list(fig.layout.shapes) + shapes)
+    return fig
 
 
 def day_chart(d: pd.DataFrame, mode: str) -> go.Figure:

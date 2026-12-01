@@ -327,3 +327,19 @@ def test_model6_short_only_in_konsens():
     m6.loc[idx[10:30], "sig_short"] = True
     d = ks.konsens_score({"cvdrsi_1h": m6})
     assert (d["score"] <= 0).all() and d.loc[idx[10], "score"] == -1 and d.loc[idx[22], "score"] == 0
+
+
+def test_boden_zone_and_daily_konsens():
+    import pandas as pd
+    from src.crypto import konsens as ks
+    idx = pd.date_range("2026-01-01", periods=60, freq="D", tz="UTC")
+    bt = pd.DataFrame({"close": 100.0, "boden": False, "boden_stark": False, "top_gier": False, "fg": 50.0}, index=idx)
+    bt.loc[idx[10], "boden"] = True
+    b = ks.boden_zone(bt)
+    assert b["sig_long"].sum() == 1 and not b["sig_short"].any()
+    ob = pd.DataFrame({"close": 100.0, "high": 101.0, "low": 99.0, "sig_long": False, "sig_short": False}, index=idx)
+    ob.loc[idx[20], "sig_long"] = True
+    d = ks.konsens_score({"boden_1d": b, "orderbuch_1d": ob})
+    assert d.loc[idx[20], "kons_long"] and d.loc[idx[33], "kons_long"] and not d.loc[idx[34], "kons_long"]
+    assert not d.loc[idx[15], "kons_long"]          # Boden allein reicht nicht
+    assert len(ks.models_for("1d")) == 2
