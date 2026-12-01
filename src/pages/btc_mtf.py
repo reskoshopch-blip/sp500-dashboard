@@ -354,9 +354,12 @@ def orderflow_section(tf_key: str, r: dict | None, mode: str, has_hb: bool) -> N
     base_layout(fig, mode, "", height=520)
     fig.update_layout(legend=dict(orientation="h", y=-0.1))
     plot(fig, key="mtf_orderflow")
-    if not of.get("whale_bucket"):
-        st.caption(f"Ordergrössen-Buckets laut Hyblock: {of.get('buckets') or 'nicht gemeldet'} – Retail/Wale "
-                   "konnten nicht zugeordnet werden.")
+    if not of.get("whale_bucket") or not of.get("retail_bucket"):
+        st.caption("Retail/Wale: Hyblock hat keinen der bekannten Ordergrössen-Namen akzeptiert.")
+        with st.expander("Hyblock-Diagnose (für die Fehlersuche – Screenshot an Claude)"):
+            if st.button("Diagnose ausführen", key="hb_diag"):
+                d_, e_ = _guard(hb.diagnose)
+                st.code(str(e_ or d_)[:4000])
 
 
 @st.cache_data(ttl=3600, max_entries=30, show_spinner=False)

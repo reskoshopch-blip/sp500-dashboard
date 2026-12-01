@@ -61,3 +61,15 @@ def test_liquidity_pools():
     p = hb.liquidity_pools(df)
     assert {"hoch", "tief"} <= set(p["kind"]) and p["swept"].dtype == bool
     assert (p["touches"] >= 1).all()
+
+
+def test_probe_bucket(monkeypatch):
+    hb._BUCKET_CACHE.clear()
+
+    def handler(req):
+        b = dict(req.url.params).get("bucket")
+        if b == "0-10K":
+            return httpx.Response(200, json={"data": [{"openDate": 1790000000, "volumeDelta": 1.0}]})
+        return httpx.Response(400, json={"error": "invalid bucket"})
+    h = hb.Hyblock("k", httpx.MockTransport(handler))
+    assert hb.probe_bucket(h, hb.RETAIL_CANDIDATES) == "0-10K"

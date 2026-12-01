@@ -146,14 +146,56 @@ def volume_delta(h: Hyblock, exchange: str, tf: str, bucket: str = "all", limit:
     return d[col].astype(float).rename(f"{exchange}:{bucket}") if col else pd.Series(dtype=float)
 
 
+RETAIL_CANDIDATES = ["0_10k", "0-10k", "0_10K", "0-10K", "0k_10k", "0k-10k", "0_10000", "0-10000", "small", "retail"]
+WHALE_CANDIDATES = ["100k_10m", "100k-10m", "100K_10M", "100K-10M", "100k_10M", "100000_10000000",
+                    "100000-10000000", "large", "whale", "100k_1m", "1m_10m"]
+_BUCKET_CACHE: dict[str, str | None] = {}
+
+
+def probe_bucket(h: "Hyblock", candidates: list[str], tf: str = "1h") -> str | None:
+    """Findet den Bucket-Namen, den die API akzeptiert, indem kleine Abfragen ausprobiert werden (Ergebnis gemerkt)."""
+    ck = candidates[0]
+    if ck in _BUCKET_CACHE:
+        return _BUCKET_CACHE[ck]
+    found = None
+    for b in candidates:
+        try:
+            s = volume_delta(h, SPOT_EX, tf, b, limit=5)
+            if len(s):
+                found = b
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    _BUCKET_CACHE[ck] = found
+    return found
+
+
+def diagnose(key: str | None = None) -> dict:
+    """Rohantworten für die Fehlersuche (Schlüssel wird nie ausgegeben)."""
+    h = Hyblock(key)
+    out = {}
+    try:
+        for name in ("endpointInfo?volumeDelta", "catalog"):
+            try:
+                js = h.get("endpointInfo", endpointName="volumeDelta") if name.startswith("endpoint") else h.get("catalog")
+                out[name] = str(js)[:1500]
+            except Exception as exc:  # noqa: BLE001
+                out[name] = f"Fehler: {exc}"
+        out["retail_bucket"] = probe_bucket(h, RETAIL_CANDIDATES)
+        out["whale_bucket"] = probe_bucket(h, WHALE_CANDIDATES)
+    finally:
+        h.close()
+    return out
+
+
 def orderflow(tf: str, bars: int = 500, key: str | None = None, end: int | None = None) -> dict:
     """CVD je Ordergrösse (Spot), Spot- und Perp-CVD und deren RSI für eine Zeiteinheit."""
     h = Hyblock(key)
     try:
         start = (end or int(time.time())) - TF_SECONDS[tf] * (bars + 20)
         buckets = h.allowed("volumeDelta", "bucket")
-        retail = pick_bucket(buckets, 0, 1e4) if buckets else None
-        whale = pick_bucket(buckets, 1e5, 1e7) if buckets else None
+        retail = (pick_bucket(buckets, 0, 1e4) if buckets else None) or probe_bucket(h, RETAIL_CANDIDATES, tf)
+        whale = (pick_bucket(buckets, 1e5, 1e7) if buckets else None) or probe_bucket(h, WHALE_CANDIDATES, tf)
         out = {"buckets": buckets, "retail_bucket": retail, "whale_bucket": whale, "errors": {}}
         series = {}
         for name, ex, b in (("spot", SPOT_EX, "all"), ("perp", PERP_EX, "all"),
