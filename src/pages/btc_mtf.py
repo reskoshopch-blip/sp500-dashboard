@@ -247,6 +247,33 @@ def radar(results: dict) -> None:
                      column_config={"Treffer früher": pct, "Basis": pct})
     else:
         st.info("Gerade kein Setup aktiv (letzte 3 Kerzen) auf keiner Zeiteinheit.")
+    st.markdown("##### 📊 Winrate deiner Setups als echte Trades (SL hinter dem Sweep, TP 2R / 3R)")
+    tr = []
+    for k, r in results.items():
+        for x in r.get("trades", []):
+            tr.append({"Zeiteinheit": mp.TFS[k].label, **{c: x[c] for c in
+                       ("Richtung", "Setup", "RR", "Trades", "Winrate", "Ø R", "Profit-Faktor", "Summe R")}})
+    if tr:
+        t_ = pd.DataFrame(tr)
+        c1, c2 = st.columns(2)
+        rr_sel = c1.radio("Ziel", [2.0, 3.0], format_func=lambda v: f"TP {v:.0f}R", horizontal=True, key="mtf_rr")
+        only = c2.radio("Setups", ["Dein Entry-Modell", "Alle"], horizontal=True, key="mtf_sim_only")
+        t_ = t_[t_["RR"] == rr_sel].drop(columns="RR")
+        if only == "Dein Entry-Modell":
+            t_ = t_[t_["Setup"].str.startswith("Dein Entry-Modell")]
+        piv = t_.pivot_table(index="Zeiteinheit", columns="Richtung", values=["Trades", "Winrate", "Ø R"],
+                             aggfunc="first") if only == "Dein Entry-Modell" else None
+        st.dataframe(t_, hide_index=True, width="stretch",
+                     column_config={"Winrate": st.column_config.NumberColumn(format="percent"),
+                                    "Ø R": st.column_config.NumberColumn(format="%+.2f"),
+                                    "Profit-Faktor": st.column_config.NumberColumn(format="%.2f"),
+                                    "Summe R": st.column_config.NumberColumn(format="%+.1f")})
+        be = 1 / (1 + rr_sel)
+        st.caption(f"Einstieg zum Schluss der Signalkerze, SL hinter dem Extrem der letzten 8 Kerzen (beim Entry-Modell "
+                   f"= hinter dem Sweep), TP {rr_sel:.0f}R, höchstens 3 × Horizont halten, ohne Gebühren. Trifft eine "
+                   f"Kerze SL und TP, zählt der SL. **Gewinnschwelle bei {rr_sel:.0f}R: Winrate {be:.0%}** – darüber "
+                   "verdient das Setup. Ø R über +0,2 und mindestens ~30 Trades = ernst zu nehmen. Daten = die "
+                   "geladene Historie je Zeiteinheit (5m ≈ 12 Tage, 1h ≈ 6 Monate, 4h ≈ 2 Jahre, 1d ≈ 7 Jahre).")
     with st.expander("Wie gut waren die Setups bisher? (je Zeiteinheit, geladene Historie)"):
         if hist:
             h = pd.DataFrame(hist)

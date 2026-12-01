@@ -174,6 +174,8 @@ SETUPS = {
     "long_aplus": ("Long", "A+ Long: Divergenz oder Sweep + RSI war < 35 + Spot-CVD positiv"),
     "long_umr": ("Long", "Momentum-Regime kippt auf Grün (Universal Momentum Regime)"),
     "long_entry": ("Long", "Dein Entry-Modell: Sweep unter ein Tief, dann Regime-Wechsel auf Grün"),
+    "long_entry_trend": ("Long", "Dein Entry-Modell + Trendfilter (Kurs über EMA 200)"),
+    "short_entry_trend": ("Short", "Dein Entry-Modell + Trendfilter (Kurs unter EMA 200)"),
 }
 
 
@@ -198,6 +200,8 @@ def setups(d: pd.DataFrame) -> pd.DataFrame:
         swept_lo = (d["sweep_lo"] > 0).rolling(8, min_periods=1).max().astype(bool)   # Sweep in den letzten 8 Kerzen
         swept_hi = (d["sweep_hi"] > 0).rolling(8, min_periods=1).max().astype(bool)
         s["long_entry"], s["short_entry"] = to_bull & swept_lo, to_bear & swept_hi
+        up = d["close"] > d["ema200"]
+        s["long_entry_trend"], s["short_entry_trend"] = s["long_entry"] & up, s["short_entry"] & ~up
     return s.fillna(False)
 
 
@@ -369,6 +373,7 @@ def analyze(df: pd.DataFrame, tf: TF) -> dict:
         d[f"s_{k}"] = st_[k]
     return {"tf": tf, "frame": d, "last": last, "prob": prob, "label": label(prob), "eval": ev,
             "range": range_forecast(closed, tf.horizon),
+            "trades": simulate_trades(closed, tf.horizon, 2.0) + simulate_trades(closed, tf.horizon, 3.0),
             "checks": checklist(last), "coefs": coefs, "setup_stats": setup_stats(closed, tf.horizon),
             "active": active_setups(closed)}
 
@@ -433,3 +438,64 @@ def signal_outcomes(full: pd.DataFrame, past: pd.DataFrame, horizon: int, view_b
                      "Setup": SETUPS[k][1], "Kurs": float(c.iloc[i]), "Ergebnis": res,
                      "Nach Horizont": ret, "Beste Bewegung": best, "Schlimmste Gegenbewegung": worst})
     return pd.DataFrame(rows)
+
+
+SIM_SETUPS = ["long_entry", "short_entry", "long_entry_trend", "short_entry_trend", "long_umr", "short_umr", "long_aplus", "short_aplus", "long_sweep",
+              "short_sweep", "short_div", "long_div"]
+
+
+def simulate_trades(d: pd.DataFrame, horizon: int, rr: float = 2.0, swing: int = 8,
+                    keys: list[str] | None = None) -> list[dict]:
+    """Echte Trade-Simulation je Setup: Einstieg zum Schluss der Signalkerze, SL hinter dem Extrem der letzten
+    `swing` Kerzen (beim Entry-Modell = hinter dem Sweep), TP bei `rr` × Risiko. Kerze für Kerze vorwärts; trifft
+    eine Kerze SL und TP, zählt (vorsichtig) der SL. Nach 3 × Horizont ohne Treffer: Ausstieg zum Schluss.
+    Immer nur ein Trade gleichzeitig je Setup. Ergebnis in R (ohne Gebühren)."""
+    st_ = setups(d)
+    hi, lo, cl = d["high"].to_numpy(float), d["low"].to_numpy(float), d["close"].to_numpy(float)
+    n = len(d)
+    max_hold = max(3 * horizon, 6)
+    out = []
+    for k in keys or SIM_SETUPS:
+        if k not in st_:
+            continue
+        side = SETUPS[k][0]
+        sig = st_[k].to_numpy(bool)
+        rs, busy_until = [], -1
+        for i in np.flatnonzero(sig):
+            if i <= busy_until or i < swing or i >= n - 1:
+                continue
+            e = cl[i]
+            if side == "Long":
+                sl = lo[i - swing + 1:i + 1].min() * 0.9995
+                risk = e - sl
+                tp = e + rr * risk
+            else:
+                sl = hi[i - swing + 1:i + 1].max() * 1.0005
+                risk = sl - e
+                tp = e - rr * risk
+            if risk <= e * 0.0005:          # SL praktisch am Einstieg → nicht handelbar
+                continue
+            r, j = None, i
+            for j in range(i + 1, min(n, i + 1 + max_hold)):
+                hit_sl = lo[j] <= sl if side == "Long" else hi[j] >= sl
+                hit_tp = hi[j] >= tp if side == "Long" else lo[j] <= tp
+                if hit_sl:
+                    r = -1.0
+                    break
+                if hit_tp:
+                    r = rr
+                    break
+            if r is None:
+                if j >= n - 1 and j < i + max_hold:
+                    continue            # noch offen
+                r = ((cl[j] - e) if side == "Long" else (e - cl[j])) / risk
+            rs.append(r)
+            busy_until = j
+        a = np.array(rs)
+        wins, losses = a[a > 0].sum(), -a[a < 0].sum()
+        out.append({"key": k, "Setup": SETUPS[k][1], "Richtung": side, "RR": rr, "Trades": len(a),
+                    "Winrate": float((a > 0).mean()) if len(a) else np.nan,
+                    "Ø R": float(a.mean()) if len(a) else np.nan,
+                    "Profit-Faktor": float(wins / losses) if losses > 0 else (np.inf if wins > 0 else np.nan),
+                    "Summe R": float(a.sum()) if len(a) else 0.0})
+    return out
