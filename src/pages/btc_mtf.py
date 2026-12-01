@@ -18,26 +18,27 @@ COLORS = {"bullish": "#0ca30c", "bärisch": "#d03b3b", "neutral": "#fab219", "�
 ICON = {"bullish": "🟢", "bärisch": "🔴", "neutral": "🟡", "–": "⚪"}
 
 
-@st.cache_data(ttl=120, max_entries=10, show_spinner=False)
-def _orderflow(tf_key: str, bucket: int) -> dict:
-    return hb.orderflow(tf_key, bars=500)
-
-
-@st.cache_data(ttl=300, max_entries=4, show_spinner=False)
-def _heatmap(lookback: str, bucket: int) -> pd.DataFrame:
-    return hb.liquidation_heatmap(lookback)
-
-
-@st.cache_data(ttl=30, max_entries=4, show_spinner=False)
-def _walls(price_round: int) -> pd.DataFrame:
-    return hb.orderbook_walls(float(price_round))
-
-
-def _safe(fn, *a):
+def _guard(fn, *a):
+    """Fehler mitcachen: sonst würde jede Aktualisierung die langsame/fehlerhafte Abfrage wiederholen."""
     try:
         return fn(*a), None
     except Exception as exc:  # noqa: BLE001
         return None, str(exc)[:200]
+
+
+@st.cache_data(ttl=300, max_entries=10, show_spinner=False)
+def _orderflow(tf_key: str, bucket: int):
+    return _guard(hb.orderflow, tf_key, 500)
+
+
+@st.cache_data(ttl=600, max_entries=4, show_spinner=False)
+def _heatmap(lookback: str, bucket: int):
+    return _guard(hb.liquidation_heatmap, lookback)
+
+
+@st.cache_data(ttl=60, max_entries=4, show_spinner=False)
+def _walls(price_round: int):
+    return _guard(hb.orderbook_walls, float(price_round))
 
 
 @st.cache_data(ttl=900, max_entries=40, show_spinner=False)
@@ -230,7 +231,7 @@ def orderflow_section(tf_key: str, r: dict | None, mode: str, has_hb: bool) -> N
         st.info("Für CVD nach Ordergrösse und CVD-RSI den Hyblock-API-Schlüssel als `HYBLOCK_API_KEY` eintragen "
                 "(Streamlit: Settings → Secrets, PC: .env).")
         return
-    of, err = _safe(_orderflow, tf_key, int(time.time() // 120))
+    of, err = _orderflow(tf_key, int(time.time() // 300))
     if err or not of or of.get("frame") is None or of["frame"].empty:
         st.warning(f"Hyblock-Daten nicht abrufbar: {err or of.get('errors') if of else err}")
         return
@@ -298,7 +299,7 @@ def page() -> None:
     st.caption("Wahrscheinlichkeit, dass BTC nach dem jeweiligen Horizont höher steht – geschätzt aus 27 Indikatoren "
                "(Trend, RSI, Stoch-RSI, MACD, Bollinger, VWAP, OBV, Spot-CVD, Divergenzen, Sweeps, Dochte, Volumen, "
                "Volatilität, Regime) mit einer logistischen Regression. "
-               "Daten: Binance BTCUSDT Spot, aktualisiert alle 30 Sekunden.")
+               "Daten: Binance BTCUSDT Spot, aktualisiert jede Minute (Hyblock-Orderflow alle 5 Minuten).")
     mode = theme_mode()
     sel = st.segmented_control("Chart-Zeiteinheit", list(mp.TFS), default="15m", key="mtf_tf",
                                format_func=lambda k: mp.TFS[k].label) or "15m"
@@ -307,7 +308,7 @@ def page() -> None:
                     selection_mode="multi", default=["Offene Hochs/Tiefs", "Orderbuch-Wände"]
                     + (["Liquidations-Heatmap"] if has_hb else []), key="mtf_liq") or []
 
-    @st.fragment(run_every="30s")
+    @st.fragment(run_every="60s")
     def live() -> None:
         results, errors = {}, []
         for k in mp.TFS:
@@ -337,7 +338,7 @@ def page() -> None:
             if "Offene Hochs/Tiefs" in show:
                 liq["pools"] = hb.liquidity_pools(view)
             if "Orderbuch-Wände" in show:
-                liq["walls"], e = _safe(_walls, int(round(price, -2)))
+                liq["walls"], e = _walls(int(round(price, -2)))
                 if e:
                     notes.append(f"Orderbuch: {e}")
             if "Liquidations-Heatmap" in show:
@@ -345,7 +346,7 @@ def page() -> None:
                     notes.append("Liquidations-Heatmap braucht HYBLOCK_API_KEY.")
                 else:
                     lb = {"5m": "12h", "15m": "1d", "1h": "7d", "4h": "1m", "1d": "1y"}.get(sel, "7d")
-                    liq["heat"], e = _safe(_heatmap, lb, int(time.time() // 300))
+                    liq["heat"], e = _heatmap(lb, int(time.time() // 600))
                     if e:
                         notes.append(f"Heatmap: {e}")
             plot(_chart(r_, mode, liq), key="mtf_chart")
@@ -355,7 +356,6 @@ def page() -> None:
                        + (" · " + " · ".join(notes) if notes else ""))
 
         radar(results)
-        orderflow_section(sel, results.get(sel), mode, has_hb)
 
         st.subheader("Indikator-Check je Zeiteinheit")
         rows = {}
@@ -366,6 +366,16 @@ def page() -> None:
         st.caption(f"Stand {pd.Timestamp.now(tz='Europe/Zurich'):%d.%m.%Y %H:%M:%S}")
 
     live()
+
+    @st.fragment(run_every="300s")
+    def flow() -> None:
+        try:
+            r_sel = _cached(sel)
+        except Exception:  # noqa: BLE001
+            r_sel = None
+        orderflow_section(sel, r_sel, mode, has_hb)
+
+    flow()
 
     with st.expander("Wie gut ist das Modell? (Walk-Forward-Test)"):
         tab = []

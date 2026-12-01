@@ -32,7 +32,7 @@ def api_key() -> str | None:
 
 
 class Hyblock:
-    def __init__(self, key: str | None = None, transport: httpx.BaseTransport | None = None, timeout: float = 30):
+    def __init__(self, key: str | None = None, transport: httpx.BaseTransport | None = None, timeout: float = 12):
         self.key = key or api_key()
         if not self.key:
             raise HyblockError("Kein HYBLOCK_API_KEY eingetragen.")
@@ -42,10 +42,10 @@ class Hyblock:
 
     def get(self, path: str, **params) -> dict:
         params = {k: v for k, v in params.items() if v is not None}
-        for attempt in range(3):
+        for attempt in range(2):
             r = self.c.get(f"/{path}", params=params)
-            if r.status_code == 429:
-                time.sleep(2 * (attempt + 1))
+            if r.status_code == 429 and attempt == 0:
+                time.sleep(2)
                 continue
             break
         if r.status_code in (401, 403):
@@ -62,6 +62,8 @@ class Hyblock:
         if name not in self._info:
             try:
                 self._info[name] = self.get("endpointInfo", endpointName=name)
+            except httpx.TimeoutException:
+                self._info[name] = {}
             except Exception:  # noqa: BLE001
                 self._info[name] = {}
         return self._info[name]
