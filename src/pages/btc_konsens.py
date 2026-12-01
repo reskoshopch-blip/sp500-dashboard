@@ -9,13 +9,55 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
-from src.components.ui import plot, theme_mode
+from src.components.ui import plot as _ui_plot
+from src.components.ui import theme_mode
 from src.config import get_settings
 from src.crypto import hyblock_api as hb
 from src.crypto import konsens as ks
 from src.visualization.charts import PALETTE, base_layout
 
 GREEN, RED = "#1baf7a", "#e34948"
+def plot(fig: go.Figure, key: str | None = None) -> None:
+    """Handytauglich: kein Ziehen im Chart (sonst blockiert er das Wischen/Scrollen), Höhe begrenzt."""
+    h = fig.layout.height or 600
+    fig.update_layout(dragmode=False, height=min(h, 720), margin=dict(l=8, r=8, t=90, b=8),
+                      legend=dict(orientation="h", x=0, y=1.0, yanchor="bottom", font=dict(size=10)),
+                      title=dict(y=0.995, yanchor="top", font=dict(size=13)))
+    _ui_plot(fig, key=key)
+
+
+SWIPE_JS = """
+<script>
+(function () {
+  const doc = window.parent.document;
+  if (doc.__ksSwipe) return;
+  doc.__ksSwipe = true;
+  let x0 = null, y0 = null, t0 = 0;
+  doc.addEventListener('touchstart', function (e) {
+    const t = e.touches[0]; x0 = t.clientX; y0 = t.clientY; t0 = Date.now();
+  }, {passive: true, capture: true});
+  doc.addEventListener('touchend', function (e) {
+    if (x0 === null) return;
+    const t = e.changedTouches[0], dx = t.clientX - x0, dy = t.clientY - y0; x0 = null;
+    if (Math.abs(dx) < 70 || Math.abs(dx) < 2 * Math.abs(dy) || Date.now() - t0 > 900) return;
+    const lists = Array.from(doc.querySelectorAll('[role="tablist"]'))
+      .filter(l => l.offsetParent !== null && l.innerText.indexOf('Konsens') >= 0);
+    if (!lists.length) return;
+    const list = lists[lists.length - 1];
+    const tabs = Array.from(list.querySelectorAll('[role="tab"]'));
+    const i = tabs.findIndex(b => b.getAttribute('aria-selected') === 'true');
+    const j = dx < 0 ? i + 1 : i - 1;
+    if (j < 0 || j >= tabs.length) return;
+    tabs[j].click();
+    tabs[j].scrollIntoView({behavior: 'smooth', inline: 'center', block: 'nearest'});
+    const top = list.getBoundingClientRect().top;
+    if (top < 0) window.parent.scrollBy({top: top - 70, behavior: 'smooth'});
+  }, {passive: true, capture: true});
+})();
+</script>
+"""
+
+
 PCT = st.column_config.NumberColumn(format="percent")
 
 
@@ -119,61 +161,52 @@ def replay_controls() -> tuple[pd.Timestamp, bool]:
 
 def page() -> None:
     st.title("BTC Modell-Konsens")
-    st.caption("Pro Zeiteinheit feste Modelle (Indikator-Kombinationen), jedes einzeln getestet. Oben im Tab der "
-               "Konsens: gewichtete Punkte, grün ab +3 / rot ab −3 und mindestens zwei Modelle einig.")
+    st.caption("Konsens aus getesteten Modellen · grün ab +3, rot ab −3, mind. 2 Modelle einig · "
+               "📱 wischen = nächstes/voriges Modell")
+    st.iframe(SWIPE_JS, height=1)        # Wisch-Steuerung (läuft im selben Ursprung wie die App)
     tabs = st.tabs([f"{tf}  ({len(ks.models_for(tf))}/{ks.SLOTS[tf]})" for tf in ks.SLOTS])
     for tab, tf in zip(tabs, ks.SLOTS):
         with tab:
             timeframe_tab(tf)
 
 
+SHORT = {"kapitulation_1h": "Kapitulation", "orderbuch_1h": "Orderbuch", "cvd_div_1h": "CVD-Div.",
+         "liqlevels_1h": "Liq-Levels", "umr_1h": "Regime", "cvdrsi_1h": "CVD-RSI", "orderbuch_1d": "Orderbuch",
+         "boden_1d": "Boden-Zone"}
+VIEWS = {"kapitulation_1h": lambda m, c: kapitulation_view(m, c), "orderbuch_1h": lambda m, c: orderbuch_view(m, c),
+         "cvd_div_1h": lambda m, c: cvd_view(m, c), "liqlevels_1h": lambda m, c: liqlevel_view(m, c),
+         "umr_1h": lambda m, c: umr_view(m, c), "cvdrsi_1h": lambda m, c: cvdrsi_view(m, c),
+         "orderbuch_1d": lambda m, c: orderbuch_day_view(m, c), "boden_1d": lambda m, c: boden_view(m, c)}
+
+
 def timeframe_tab(tf: str) -> None:
     models = ks.models_for(tf)
-    votes: list[int | None] = []
     rows = []
     for i in range(ks.SLOTS[tf]):
         m = models[i] if i < len(models) else None
         rows.append({"Modell": f"{i + 1}", "Name": m.name if m else "– noch offen –",
                      "Richtung": m.side if m else "", "Regel": m.rule if m else ""})
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
     if not models:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
         st.info("Für diese Zeiteinheit sind noch keine Modelle eingetragen.")
         return
     ctx = {"replay": False, "cut": None, "future": True}
     if tf == "1h":
-        ctx["replay"] = st.toggle("⏪ Replay – zurück in die Vergangenheit (gilt für alle Modelle unten)",
-                                  key="ks_replay")
+        ctx["replay"] = st.toggle("⏪ Replay – zurück in die Vergangenheit (gilt für alle Modelle)", key="ks_replay")
         if ctx["replay"]:
             ctx["cut"], ctx["future"] = replay_controls()
-    cons_box = st.container() if len(models) >= 2 else None
-    for m in models:
-        if m.key == "kapitulation_1h":
-            votes.append(kapitulation_view(m, ctx))
-        elif m.key == "orderbuch_1h":
-            st.divider()
-            votes.append(orderbuch_view(m, ctx))
-        elif m.key == "cvd_div_1h":
-            st.divider()
-            votes.append(cvd_view(m, ctx))
-        elif m.key == "liqlevels_1h":
-            st.divider()
-            votes.append(liqlevel_view(m, ctx))
-        elif m.key == "umr_1h":
-            st.divider()
-            votes.append(umr_view(m, ctx))
-        elif m.key == "cvdrsi_1h":
-            st.divider()
-            votes.append(cvdrsi_view(m, ctx))
-        elif m.key == "orderbuch_1d":
-            votes.append(orderbuch_day_view(m, ctx))
-        elif m.key == "boden_1d":
-            st.divider()
-            votes.append(boden_view(m, ctx))
-    if cons_box is not None:
-        with cons_box:
+    # Reiter: Konsens + ein Reiter je Modell → am Handy nach links/rechts wischen
+    tabs = st.tabs(["🧭 Konsens"] + [f"{i + 1} · {SHORT.get(m.key, m.name)}" for i, m in enumerate(models)])
+    for tab, m in zip(tabs[1:], models):
+        with tab:
+            VIEWS[m.key](m, ctx)
+    with tabs[0]:
+        if len(models) >= 2:
             konsens_view(ctx, tf)
-    elif len(models) < 2:
-        st.caption("Konsens ab 2 Modellen in dieser Zeiteinheit.")
+        else:
+            st.caption("Konsens ab 2 Modellen in dieser Zeiteinheit.")
+        with st.expander("Alle Modelle dieser Zeiteinheit"):
+            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
 
 
 def konsens_view(ctx: dict, tf: str = "1h") -> None:
