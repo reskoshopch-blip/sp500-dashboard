@@ -206,3 +206,22 @@ def test_catalog_discovery():
             return {"data": [{"name": "liquidationHeatmap"}, {"path": "/v2/liqLevelsSizeX"}, {"name": "liqLevelsCountX"}]}
     assert ks._catalog_paths(H(), "size") == ["liqLevelsSizeX"]
     assert ks._catalog_paths(H(), "count") == ["liqLevelsCountX"]
+
+
+def test_konsens_score_weights_hold_and_threshold():
+    import pandas as pd
+    from src.crypto import konsens as ks
+    idx = pd.date_range("2026-01-01", periods=100, freq="h", tz="UTC")
+    z = pd.Series(False, index=idx)
+    base = pd.DataFrame({"close": 100.0, "high": 101.0, "low": 99.0}, index=idx)
+    cvd = base.assign(sig_long=z.copy(), sig_short=z.copy())
+    cvd.loc[idx[10], "sig_long"] = True                       # +2 für 24 h
+    liq = base.assign(sig_long=z.copy(), sig_short=z.copy())
+    liq.loc[idx[50], "sig_short"] = True                      # −2 für 72 h
+    liq.loc[idx[20], "sig_long"] = True                       # grün, zählt nur wenn eingeschaltet
+    d = ks.konsens_score({"cvd_div_1h": cvd, "liqlevels_1h": liq})
+    assert d.loc[idx[10], "score"] == 2 and d.loc[idx[33], "score"] == 2 and d.loc[idx[34], "score"] == 0
+    assert d.loc[idx[10], "kons_long"] and d.loc[idx[60], "kons_short"] and d.loc[idx[99], "kons_short"]
+    d2 = ks.konsens_score({"cvd_div_1h": cvd, "liqlevels_1h": liq}, liq_green=True)
+    assert d2.loc[idx[20], "score"] == 3
+    assert ks.konsens_score({}).empty

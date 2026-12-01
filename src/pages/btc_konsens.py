@@ -145,6 +145,7 @@ def timeframe_tab(tf: str) -> None:
                                   key="ks_replay")
         if ctx["replay"]:
             ctx["cut"], ctx["future"] = replay_controls()
+    cons_box = st.container() if tf == "1h" else None
     for m in models:
         if m.key == "kapitulation_1h":
             votes.append(kapitulation_view(m, ctx))
@@ -159,10 +160,79 @@ def timeframe_tab(tf: str) -> None:
             votes.append(liqlevel_view(m, ctx))
         elif m.key == "orderbuch_1d":
             votes.append(orderbuch_day_view(m))
-    votes += [None] * (ks.SLOTS[tf] - len(votes))
-    c = st.columns(2)
-    c[0].metric("Konsens Regel A", ks.vote(votes, "A"))
-    c[1].metric("Konsens Regel B", ks.vote(votes, "B"))
+    if cons_box is not None:
+        with cons_box:
+            konsens_view(ctx)
+    elif len(models) < 2:
+        st.caption("Konsens ab 2 Modellen in dieser Zeiteinheit.")
+
+
+def konsens_view(ctx: dict) -> None:
+    st.subheader("🧭 Konsens")
+    d = ks.konsens_score(ctx.get("series", {}), ctx.get("liq_green", False))
+    if d.empty or "close" not in d:
+        st.info("Noch keine Modell-Daten für den Konsens.")
+        st.divider()
+        return
+    last = d.iloc[-1]
+    parts = []
+    names = {m.key: m.name.split(" (")[0] for m in ks.MODELS}
+    for k in ks.WEIGHTS:
+        if f"p_{k}" in d:
+            v = last[f"p_{k}"]
+            parts.append(f"{names.get(k, k)}: {'+' if v > 0 else ''}{v:g}" if v else f"{names.get(k, k)}: 0")
+    head = (f"🟢 KONSENS LONG · Punkte {last['score']:+g}" if last["kons_long"] else
+            f"🔴 KONSENS SHORT · Punkte {last['score']:+g}" if last["kons_short"] else
+            f"⚪ Kein Konsens · Punkte {last['score']:+g}")
+    (st.success if last["kons_long"] else st.error if last["kons_short"] else st.info)(
+        f"**{head}** (ab ±{ks.THRESHOLD})  \n" + " · ".join(parts))
+    st.caption("Punkte: Kapitulation +1 (12 h aktiv) · Orderbuch ±1 (4 h) · CVD-Divergenz ±2 (24 h) · "
+               "Liquidation-Levels rot −2 / grün +1 nur wenn eingeschaltet (72 h). Neutral = 0.")
+    span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=1, horizontal=True, key="ks_span_k")
+    view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
+    plot(konsens_chart(view, theme_mode()), key="ks_kons_chart")
+    rows = []
+    starts_l, starts_s = _episodes(d["kons_long"], 12), _episodes(d["kons_short"], 12)
+    for col, side, nm in ((starts_l, "Long", "🟢 Konsens Long"), (starts_s, "Short", "🔴 Konsens Short")):
+        for r in ks.evaluate(col, d["close"], d["high"], d["low"], horizons=(4, 24, 72), side=side):
+            rows.append({"Signal": nm, "Richtung": side, **r})
+    ev = pd.DataFrame(rows)
+    ev["Horizont"] = ev["Horizont"].str.replace(" Kerze(n)", " Std.", regex=False)
+    st.markdown("##### Test des Konsens")
+    st.caption(f"Mit den geladenen Daten ({len(d)} Std. ≈ {len(d) / 24:.0f} Tage) – je Konsens-Phase ein Signal "
+               "(neue Phase erst nach 12 Std. Pause). Noch wenige Fälle → erst mit mehr Daten aussagekräftig.")
+    st.dataframe(ev, hide_index=True, width="stretch", key="ks_kons_ev",
+                 column_config={k: PCT for k in ev.columns if k not in ("Signal", "Richtung", "Horizont", "Signale")})
+    st.divider()
+
+
+def konsens_chart(d: pd.DataFrame, mode: str) -> go.Figure:
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.68, 0.32])
+    if "open" in d:
+        fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
+                                     name="BTCUSDT", increasing_line_color=GREEN, decreasing_line_color=RED),
+                      row=1, col=1)
+    else:
+        fig.add_trace(go.Scatter(x=d.index, y=d["close"], name="BTC"), row=1, col=1)
+    shapes = []
+    for col, c in (("kons_long", GREEN), ("kons_short", RED)):     # zusammenhängende Phasen als Fläche
+        s = d[col].fillna(False).astype(bool)
+        grp = (s != s.shift()).cumsum()
+        for _, g in d[s].groupby(grp[s]):
+            shapes.append(dict(type="rect", xref="x", yref="paper", x0=g.index[0] - pd.Timedelta(minutes=30),
+                               x1=g.index[-1] + pd.Timedelta(minutes=30), y0=0, y1=1, fillcolor=c, opacity=0.22,
+                               line_width=0, layer="below"))
+    sc = d["score"].fillna(0)
+    fig.add_trace(go.Bar(x=d.index, y=sc, name="Konsens-Punkte",
+                         marker_color=[GREEN if v >= ks.THRESHOLD else RED if v <= -ks.THRESHOLD else "#8a8a8a"
+                                       for v in sc]), row=2, col=1)
+    for y in (ks.THRESHOLD, -ks.THRESHOLD):
+        fig.add_hline(y=y, line=dict(color=GREEN if y > 0 else RED, dash="dash", width=1), row=2, col=1)
+    fig.update_yaxes(title_text="Punkte", row=2, col=1)
+    fig.update_xaxes(rangeslider_visible=False)
+    base_layout(fig, mode, "BTC 1h – Konsens: grün = Long, rot = Short", height=620)
+    fig.update_layout(legend=dict(orientation="h", y=-0.08), bargap=0, shapes=list(fig.layout.shapes) + shapes)
+    return fig
 
 
 def kapitulation_view(m: ks.Model, ctx: dict) -> int | None:
@@ -242,6 +312,7 @@ def kapitulation_view(m: ks.Model, ctx: dict) -> int | None:
     if "sig_top" in d and d["sig_top"].any():
         st.caption(f"Gespiegelte Top-Variante (Short-Squeeze): {int(d['sig_top'].sum())} Std. im Ausschnitt – im "
                    "2-Jahres-Test ohne Vorteil, daher nicht als Short gezählt.")
+    ctx.setdefault("series", {})[m.key] = d
     return 1 if active else None
 
 
@@ -308,6 +379,7 @@ def orderbuch_view(m: ks.Model, ctx: dict) -> int | None:
         ff = full.assign(sl=_episodes(full["sig_long"]), ss=_episodes(full["sig_short"]))
         signal_table(ff, dd, cut, show_future, "sl", "Long", "ks_t2")
         signal_table(ff, dd, cut, show_future, "ss", "Short", "ks_t3")
+    ctx.setdefault("series", {})[m.key] = d
     return vote
 
 
@@ -389,6 +461,7 @@ def cvd_view(m: ks.Model, ctx: dict) -> int | None:
         ff = full.assign(sl=_episodes(full[cl]), ss=_episodes(full[cs]))
         signal_table(ff, dd, cut, show_future, "sl", "Long", "ks_t4")
         signal_table(ff, dd, cut, show_future, "ss", "Short", "ks_t5")
+    ctx.setdefault("series", {})[m.key] = d
     return vote
 
 
@@ -491,6 +564,8 @@ def liqlevel_view(m: ks.Model, ctx: dict) -> int | None:
         signal_table(full, d, cut, show_future, "sig_green", "Long", "ks_t7")
     with st.expander("Datenquelle"):
         st.write(meta.get("info", {}))
+    ctx.setdefault("series", {})[m.key] = d
+    ctx["liq_green"] = green_counts
     return vote
 
 
