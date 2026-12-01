@@ -226,3 +226,28 @@ def test_konsens_score_needs_two_models():
     assert d.loc[idx[55], "score"] == -1 and not d.loc[idx[55], "kons_short"]
     assert d.loc[idx[60], "kons_short"] and d.loc[idx[73], "kons_short"] and not d.loc[idx[74], "kons_short"]
     assert ks.konsens_score({}).empty
+
+
+def test_kapitulation_needs_price_drop():
+    import pandas as pd
+    from src.crypto import konsens as ks
+    inp = _inputs(1500)
+    d0 = ks.kapitulation(inp)
+    assert d0["sig_long"].any()
+    flat = inp.assign(close=100.0)
+    assert not ks.kapitulation(flat)["sig_long"].any()           # kein Rückgang → kein Signal
+    first = d0.index[d0["sig_long"]][0]
+    c = pd.Series(100.0, index=inp.index)
+    c[c.index >= first] = 98.0                                   # −2 % genau beim Signal
+    assert ks.kapitulation(inp.assign(close=c)).loc[first, "sig_long"]
+
+
+def test_konsens_liq_counts_only_phase_start():
+    import pandas as pd
+    from src.crypto import konsens as ks
+    idx = pd.date_range("2026-01-01", periods=200, freq="h", tz="UTC")
+    base = pd.DataFrame({"close": 100.0, "high": 101.0, "low": 99.0}, index=idx)
+    liq = base.assign(sig_long=False, sig_short=False)
+    liq.loc[idx[10:150], "sig_short"] = True                     # 140 Std. dauerhaft überlongt
+    d = ks.konsens_score({"liqlevels_1h": liq})
+    assert d.loc[idx[20], "score"] == -1 and d.loc[idx[33], "score"] == -1 and d.loc[idx[34], "score"] == 0

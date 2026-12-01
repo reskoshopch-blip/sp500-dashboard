@@ -187,7 +187,7 @@ def konsens_view(ctx: dict) -> None:
     (st.success if last["kons_long"] else st.error if last["kons_short"] else st.info)(
         f"**{head}** (ab ±{ks.THRESHOLD} und mind. {ks.MIN_MODELS} Modelle einig)  \n" + " · ".join(parts))
     st.caption("Punkte: Kapitulation +1 (12 h aktiv) · Orderbuch ±1 (4 h) · CVD-Divergenz ±2 (24 h) · "
-               "Liquidation-Levels rot −1 / grün +1 nur wenn eingeschaltet (24 h). Neutral = 0. "
+               "Liquidation-Levels rot −1 / grün +1 nur wenn eingeschaltet (24 h ab Beginn einer Phase). Neutral = 0. "
                "Kein Modell erreicht allein ±3 – es braucht immer mindestens zwei.")
     span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=1, horizontal=True, key="ks_span_k")
     view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
@@ -269,11 +269,10 @@ def kapitulation_view(m: ks.Model, ctx: dict) -> int | None:
     if not need <= set(inp.columns):
         st.warning(f"Es fehlen Hyblock-Reihen: {sorted(need - set(inp.columns))} (geliefert: {list(inp.columns)})")
         return None
-    d = ks.kapitulation(inp)
     px = kl.copy()
     px["ts"] = pd.to_datetime(px["ts"], utc=True)
     px = px.set_index("ts")[["open", "high", "low", "close"]]
-    d = d.join(px, how="inner")
+    d = ks.kapitulation(inp.join(px, how="inner"))
     if d.empty:
         st.warning("Kurse und Hyblock-Daten passen zeitlich nicht zusammen.")
         return None

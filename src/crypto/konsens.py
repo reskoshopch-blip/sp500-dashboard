@@ -39,10 +39,12 @@ class Model:
 SLOTS = {"15m": 5, "1h": 5, "4h": 5, "1d": 5}
 MODELS: list[Model] = [
     Model("kapitulation_1h", "1h", "Kapitulations-Boden", "Long",
-          "OI-Delta < 3. Perzentil · Volume-Delta < 3. Perzentil · Long-Liquidationen > 97. Perzentil (je 30 Tage)",
-          "Hyblock 2 J.: 131 Std. · 1 h danach beste Bewegung Ø +1,8 % vs. schlechteste −1,1 % · nach 1 Tag "
-          "Ø +0,26 % (normal −0,04 %) · nach 7 Tagen kein Vorteil → schneller Bounce, kein Trend-Boden. "
-          "Gespiegelt als Top: kein Vorteil."),
+          "OI-Delta < 3. Perzentil · Volume-Delta < 3. Perzentil · Long-Liquidationen > 97. Perzentil (je 30 Tage) · "
+          "Kurs in 4 Std. ≥ 1 % gefallen",
+          "Hyblock 2 J. mit Kurs-Filter (≥ 1 % Rückgang in 4 Std.): 100 Std. · 1 h danach beste Bewegung Ø +1,9 % vs. "
+          "schlechteste −1,2 % · 4 Std. danach 57 % höher · nach 1 Tag Ø +0,35 %, nach 3 Tagen Ø +0,54 % (normal "
+          "−0,04 % / −0,12 %) · nach 7 Tagen kein Vorteil → schneller Bounce, kein Trend-Boden. Ohne Kurs-Filter: "
+          "131 Std., 1 Tag Ø +0,26 %, mit Fehlsignalen in ruhigen Phasen. Gespiegelt als Top: kein Vorteil."),
     Model("orderbuch_1h", "1h", "Orderbuch-Ungleichgewicht (Spot 0–2 %)", "Beide",
           "Bid/Ask-Ratio Binance Spot (0–2 % Tiefe) > +0,4 = Long (Bids dominieren) · < −0,4 = Short (Asks dominieren). "
           "Bot-Tracker-Delta und Slippage als Zusatzinfo.",
@@ -152,13 +154,18 @@ def hyblock_inputs(tf: str = "1h", bars: int = 1500, key: str | None = None, end
         h.close()
 
 
-def kapitulation(df: pd.DataFrame, lo: float = 3, hi: float = 97) -> pd.DataFrame:
-    """Modell 1 (1h): Kapitulations-Boden. df braucht oi_delta, vol_delta, liq_long (+ optional liq_short)."""
+def kapitulation(df: pd.DataFrame, lo: float = 3, hi: float = 97, drop: float = -0.01, drop_bars: int = 4) -> pd.DataFrame:
+    """Modell 1 (1h): Kapitulations-Boden. df braucht oi_delta, vol_delta, liq_long (+ optional liq_short).
+    Hat df eine Spalte close, muss der Kurs zusätzlich in den letzten `drop_bars` Kerzen um ≥ |drop| gefallen sein
+    (sonst schlägt das Modell in ruhigen Phasen auf kleine Werte an)."""
     d = df.copy()
     d["p_oi"] = _pct(d["oi_delta"])
     d["p_vd"] = _pct(d["vol_delta"])
     d["p_ll"] = _pct(d["liq_long"].fillna(0))
     d["sig_long"] = (d["p_oi"] < lo) & (d["p_vd"] < lo) & (d["p_ll"] > hi)
+    if "close" in d:
+        d["ret4"] = d["close"] / d["close"].shift(drop_bars) - 1
+        d["sig_long"] &= d["ret4"] <= drop
     if "liq_short" in d:   # gespiegelte Top-Variante – nur zur Anzeige, getestet ohne Vorteil
         d["p_ls"] = _pct(d["liq_short"].fillna(0))
         d["sig_top"] = (d["p_oi"] < lo) & (d["p_vd"] > hi) & (d["p_ls"] > hi)
@@ -407,8 +414,14 @@ WEIGHTS: dict[str, tuple[float, float, int]] = {
     "cvd_div_1h": (2, 2, 24),         # stärkstes Modell, 1–3 Tage
     "liqlevels_1h": (1, 1, 24),       # Rot (Grün nur wenn eingeschaltet); hält lange an → nur 1 Punkt
 }
+EPISODIC = {"liqlevels_1h": 12}   # neue Phase erst nach 12 Std. ohne Signal
 THRESHOLD = 3          # kein Modell allein erreicht 3 Punkte → es braucht immer mindestens zwei Modelle
 MIN_MODELS = 2
+
+
+def _starts(s: pd.Series, gap: int) -> pd.Series:
+    b = s.astype(bool)
+    return (b & ~b.shift(1, fill_value=False).rolling(gap, min_periods=1).max().astype(bool)).astype(float)
 
 
 def konsens_score(series: dict[str, pd.DataFrame], liq_green: bool = False,
@@ -435,6 +448,8 @@ def konsens_score(series: dict[str, pd.DataFrame], liq_green: bool = False,
             wl = 0
         sl = f["sig_long"].reindex(idx).fillna(False).astype(float) if "sig_long" in f else pd.Series(0.0, index=idx)
         ss = f["sig_short"].reindex(idx).fillna(False).astype(float) if "sig_short" in f else pd.Series(0.0, index=idx)
+        if k in EPISODIC:              # Zustands-Signal: nur ab Beginn einer Phase zählen, nicht die ganze Dauer
+            sl, ss = _starts(sl, EPISODIC[k]), _starts(ss, EPISODIC[k])
         al = sl.rolling(hold, min_periods=1).max()
         as_ = ss.rolling(hold, min_periods=1).max()
         out[f"p_{k}"] = wl * al - ws * as_
