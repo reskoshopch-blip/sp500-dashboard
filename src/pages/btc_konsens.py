@@ -172,12 +172,12 @@ def page() -> None:
 
 SHORT = {"kapitulation_1h": "Kapitulation", "orderbuch_1h": "Orderbuch", "cvd_div_1h": "CVD-Div.",
          "liqlevels_1h": "Liq-Levels", "umr_1h": "Regime", "cvdrsi_1h": "CVD-RSI", "orderbuch_1d": "Orderbuch",
-         "boden_1d": "Boden-Zone", "trend_1h": "Trend", "liqheat_1h": "Heatmap"}
+         "boden_1d": "Boden-Zone", "bodentop_1h": "Boden & Top", "liqheat_1h": "Heatmap"}
 VIEWS = {"kapitulation_1h": lambda m, c: kapitulation_view(m, c), "orderbuch_1h": lambda m, c: orderbuch_view(m, c),
          "cvd_div_1h": lambda m, c: cvd_view(m, c), "liqlevels_1h": lambda m, c: liqlevel_view(m, c),
          "umr_1h": lambda m, c: umr_view(m, c), "cvdrsi_1h": lambda m, c: cvdrsi_view(m, c),
          "orderbuch_1d": lambda m, c: orderbuch_day_view(m, c), "boden_1d": lambda m, c: boden_view(m, c),
-         "trend_1h": lambda m, c: trend_view(m, c), "liqheat_1h": lambda m, c: heatmap_view(m, c)}
+         "bodentop_1h": lambda m, c: bodentop_view(m, c), "liqheat_1h": lambda m, c: heatmap_view(m, c)}
 
 
 def timeframe_tab(tf: str) -> None:
@@ -237,7 +237,7 @@ def konsens_view(ctx: dict, tf: str = "1h") -> None:
       st.caption("Punkte: Kapitulation +1 (12 h aktiv) · Orderbuch ±1 (4 h) · CVD-Divergenz ±2 (24 h) · "
                "Liquidation-Levels rot −1 / grün +1 nur wenn eingeschaltet (24 h ab Beginn einer Phase) · "
                "Momentum-Regime ±1 beim Wechsel (12 h) · CVD-RSI Kleine/Wale −1 nur Short (12 h ab Phasenbeginn) · "
-               "Langfrist-Trend ±1 dauernd · Heatmap-Magnet ±1 (12 h ab Phasenbeginn). Neutral = 0. "
+               "Boden & Top +2 solange Boden-Score ≥ 4 · Heatmap-Magnet ±1 (12 h ab Phasenbeginn). Neutral = 0. "
                "Kein Modell erreicht allein ±3 – es braucht immer mindestens zwei.")
     opts = ["1 Jahr", "3 Jahre", "Alles"] if daily else ["7 Tage", "30 Tage", "Alles"]
     span = st.radio("Zeitraum", opts, index=2 if daily else 1, horizontal=True, key=f"ks_span_k_{tf}")
@@ -280,7 +280,7 @@ def konsens_chart(d: pd.DataFrame, mode: str, tf: str = "1h") -> go.Figure:
                                line_width=0, layer="below"))
     colors = {"kapitulation_1h": "#26d9b0", "orderbuch_1h": "#8fa3d6", "cvd_div_1h": "#fab219",
               "liqlevels_1h": "#ef5350", "umr_1h": "#c77dff", "cvdrsi_1h": "#4fc3f7",
-              "orderbuch_1d": "#8fa3d6", "boden_1d": "#26d9b0", "trend_1h": "#9e9e9e", "liqheat_1h": "#ff8a65"}
+              "orderbuch_1d": "#8fa3d6", "boden_1d": "#26d9b0", "bodentop_1h": "#26d9b0", "liqheat_1h": "#ff8a65"}
     names = {m.key: m.name.split(" (")[0] for m in ks.MODELS}
     for k in ks.WEIGHTS:                                     # gestapelt: wer liefert die Punkte?
         if f"p_{k}" in d:
@@ -876,100 +876,92 @@ def _state_shapes(idx: pd.DatetimeIndex, state: pd.Series, half: pd.Timedelta, o
     return shapes
 
 
-def trend_view(m: ks.Model, ctx: dict) -> int | None:
+def bodentop_view(m: ks.Model, ctx: dict) -> int | None:
     st.subheader(f"Modell 7 · {m.name}")
     st.caption(m.rule)
+    p = get_settings().data_dir / "geo" / "btc_boden_top.parquet"
+    if not p.exists():
+        st.info("Noch keine Boden-&-Top-Daten – auf dem PC `btc_boden.bat` laufen lassen, dann erscheinen sie nach "
+                "dem Cloud-Sync hier.")
+        return None
     replay, cut, show_future = ctx["replay"], ctx["cut"], ctx["future"]
-    with st.spinner("Lade Stunden- und Tageskerzen …"):
-        px, e1 = _hourly_px(replay, cut)
-        if replay:
-            kd, e2 = _klines_end("1d", 1100, min(int(cut.timestamp()) + 72 * 3600, int(time.time())) * 1000)
-        else:
-            kd, e2 = _klines("1d", 1100, int(time.time() // 1800))
+    px, e1 = _hourly_px(replay, cut)
     if e1 or px is None:
         st.error(f"Binance-Kurse nicht abrufbar: {e1}")
         return None
-    if e2 or kd is None or kd.empty:
-        st.error(f"Binance-Tageskerzen nicht abrufbar: {e2}")
-        return None
-    daily = kd.copy()
-    daily["ts"] = pd.to_datetime(daily["ts"], utc=True).dt.floor("D")
-    daily = daily.set_index("ts")[["open", "high", "low", "close"]]
-    d = ks.langfrist_trend(px[["open", "high", "low", "close"]], daily)
+    bt = _boden_table(p.stat().st_mtime)
+    d = ks.bodentop_hourly(px[["open", "high", "low", "close"]], bt)
     full = d
     d, future = _cut(d, replay, cut)
-    if d.empty or d["ema"].isna().all():
+    if d.empty:
         st.warning("Für diesen Zeitpunkt gibt es keine Daten.")
         return None
     last = d.iloc[-1]
-    vote = int(last["trend"]) or None
-    since = d.index[-1] - pd.Timedelta(hours=int(last["trend_age"]))
-    txt = (f"Linie {last['ema']:,.0f} · Kurs {last['close']:,.0f} ({last['dist']:+.1%}) · seit "
-           f"{since.tz_convert('Europe/Zurich'):%d.%m.%Y}").replace(",", "'")
+    vote = 1 if last["sig_long"] else None
+    sc, th = last.get("boden_score"), last.get("top_hitze")
+    fg = last.get("fg")
+    txt = (f"Boden-Score {sc:.0f}/5 · Top-Hitze {th:.0f}/5" if pd.notna(sc) and pd.notna(th) else "keine Werte") + \
+          (f" · Fear & Greed {fg:.0f}" if pd.notna(fg) else "") + f" · Tabelle bis {bt.index[-1]:%d.%m.%Y}"
     if vote == 1:
-        st.success(f"**🟢 AUFWÄRTSTREND → +1 im Konsens** · {txt}")
-    elif vote == -1:
-        st.error(f"**🔴 ABWÄRTSTREND → −1 im Konsens** · {txt}")
+        st.success(f"**🟢 BODEN-BEREICH → +2 im Konsens** · {txt}")
+    elif pd.notna(th) and th >= 4:
+        st.warning(f"**🟠 Top-Hitze hoch** – nur Info (historisch Momentum, kein Short) · {txt}")
     else:
-        st.info(f"**⚪ Noch kein Trend** · {txt}")
-    span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=2, horizontal=True, key="ks_span7")
-    view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
-    plot(trend_chart(view, theme_mode(), future.head(48) if (replay and show_future) else None), key="ks_trend_chart")
-    td = ks.trend_daily(daily)
-    if replay:
-        td = td[td.index <= cut]
-    plot(trend_day_chart(td, theme_mode()), key="ks_trend_day_chart")
+        st.info(f"**⚪ Kein Boden-Signal** · {txt}")
+    if last["stale_days"] >= 2:
+        st.caption(f"⚠️ Die Boden-&-Top-Tabelle ist {int(last['stale_days']) + 1} Tage alt – auf dem PC "
+                   "`btc_boden.bat` laufen lassen, damit sie aktuell bleibt.")
+    span = st.radio("Zeitraum", ["6 Monate", "1 Jahr", "3 Jahre", "Alles"], index=0, horizontal=True,
+                    key="ks_span7")
+    days = {"6 Monate": 183, "1 Jahr": 365, "3 Jahre": 1095}.get(span)
+    b = ks.boden_zone(bt if not replay else bt[bt.index <= cut])
+    view = b if days is None else b[b.index >= b.index.max() - pd.Timedelta(days=days)]
+    plot(boden_chart(view, theme_mode()), key="ks_bt_chart")
+    hv = d.tail(24 * 30)
+    plot(bodentop_hour_chart(hv, theme_mode(), future.head(48) if (replay and show_future) else None),
+         key="ks_bt_hour_chart")
     st.markdown("##### Test")
     st.caption("**Seit 2018:** " + m.tested)
+    c = bt["close"]
     rows = []
-    for val, nm in ((1, "🟢 Aufwärtstrend"), (-1, "🔴 Abwärtstrend"), (None, "alle Tage")):
-        mask = td["ema"].notna() if val is None else (td["trend"] == val)
+    for nm, mask in (("🟢 Boden-Score ≥ 4 (zählt)", bt["boden_score"] >= 4), ("Boden-Score ≥ 5", bt["boden_score"] >= 5),
+                     ("🟠 Top-Hitze ≥ 4 (nur Info)", bt["top_hitze"] >= 4), ("Top-Hitze ≥ 5 (nur Info)", bt["top_hitze"] >= 5),
+                     ("alle Tage", c.notna())):
+        row = {"Signal": nm, "Tage": int(mask.sum())}
         for h in (7, 30, 90):
-            fwd = (td["close"].shift(-h) / td["close"] - 1)[mask].dropna()
-            rows.append({"Zustand": nm, "Horizont": f"{h} Tage", "Tage": int(len(fwd)),
-                         "höher": float((fwd > 0).mean()) if len(fwd) else np.nan,
-                         "Ø Rendite": float(fwd.mean()) if len(fwd) else np.nan})
+            fwd = (c.shift(-h) / c - 1)[mask.fillna(False)].dropna()
+            row[f"{h} T. höher"] = float((fwd > 0).mean()) if len(fwd) else np.nan
+            row[f"Ø {h} T."] = float(fwd.mean()) if len(fwd) else np.nan
+        rows.append(row)
     ev = pd.DataFrame(rows)
-    st.caption(f"Mit den geladenen Tageskerzen ({len(td)} Tage ≈ {len(td) / 365:.1f} Jahre), jeder Tag zählt.")
-    st.dataframe(ev, hide_index=True, width="stretch", key="ks_trend_ev",
-                 column_config={k: PCT for k in ("höher", "Ø Rendite")})
+    st.caption(f"Mit der Boden-&-Top-Tabelle ({len(bt)} Tage ab {bt.index[0]:%Y}), jeder Tag zählt.")
+    st.dataframe(ev, hide_index=True, width="stretch", key="ks_bt_ev",
+                 column_config={k: PCT for k in ev.columns if k not in ("Signal", "Tage")})
     if replay:
         signal_table(full, d, cut, show_future, "sig_long", "Long", "ks_t12")
     ctx.setdefault("series", {})[m.key] = d
     return vote
 
 
-def trend_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -> go.Figure:
-    fig = go.Figure()
+def bodentop_hour_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -> go.Figure:
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.72, 0.28])
     fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
-                                 name="BTCUSDT", increasing_line_color=GREEN, decreasing_line_color=RED))
-    fig.add_trace(go.Scatter(x=d.index, y=d["ema"], name="21-Wochen-Linie (EMA 147 T.)",
-                             line=dict(color="#fab219", width=2)))
-    fig.add_trace(go.Scatter(x=d.index, y=d["ema"] * (1 + ks.TREND_BAND), name="±1 % Puffer", showlegend=True,
-                             line=dict(color="#fab219", width=0.8, dash="dot")))
-    fig.add_trace(go.Scatter(x=d.index, y=d["ema"] * (1 - ks.TREND_BAND), showlegend=False,
-                             line=dict(color="#fab219", width=0.8, dash="dot")))
-    if d["sma200"].notna().any():
-        fig.add_trace(go.Scatter(x=d.index, y=d["sma200"], name="SMA 200 Tage (Info)",
-                                 line=dict(color="#8fa3d6", width=1.2, dash="dash")))
+                                 name="BTCUSDT", increasing_line_color=GREEN, decreasing_line_color=RED), row=1, col=1)
     if future is not None and len(future):
         fig.add_trace(go.Candlestick(x=future.index, open=future["open"], high=future["high"], low=future["low"],
                                      close=future["close"], name="danach (Zukunft)", opacity=0.45,
-                                     increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"))
+                                     increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"), row=1, col=1)
         fig.add_vline(x=d.index[-1], line=dict(color="#fab219", width=2, dash="dash"))
+    fig.add_trace(go.Scatter(x=d.index, y=d["boden_score"], name="Boden-Score", line=dict(color=GREEN, width=2),
+                             line_shape="hv"), row=2, col=1)
+    fig.add_trace(go.Scatter(x=d.index, y=d["top_hitze"], name="Top-Hitze", line=dict(color=RED, width=1.5),
+                             line_shape="hv"), row=2, col=1)
+    fig.add_hline(y=4, line=dict(color=GREEN, dash="dot", width=1), row=2, col=1)
+    fig.update_yaxes(range=[0, 5.5], title_text="Score", row=2, col=1)
     fig.update_xaxes(rangeslider_visible=False)
-    base_layout(fig, mode, "BTC 1h – Hintergrund grün = Aufwärtstrend, rot = Abwärtstrend", height=560)
-    fig.update_layout(shapes=list(fig.layout.shapes) + _state_shapes(d.index, d["trend"], pd.Timedelta(minutes=30)))
-    return fig
-
-
-def trend_day_chart(d: pd.DataFrame, mode: str) -> go.Figure:
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(x=d.index, y=d["close"], name="BTC (Tag)", line=dict(color="#8a8a8a", width=1.2)))
-    fig.add_trace(go.Scatter(x=d.index, y=d["ema"], name="21-Wochen-Linie", line=dict(color="#fab219", width=2)))
-    fig.update_yaxes(type="log")
-    base_layout(fig, mode, "BTC Tag – wo der lange Trend hingeht (grün = darüber, rot = darunter)", height=420)
-    fig.update_layout(shapes=_state_shapes(d.index, d["trend"], pd.Timedelta(hours=12), 0.15))
+    st_ = d["sig_long"].astype(int)
+    base_layout(fig, mode, "BTC 1h, letzte 30 Tage – grün = Boden-Score ≥ 4 (zählt +2)", height=520)
+    fig.update_layout(shapes=list(fig.layout.shapes) + _state_shapes(d.index, st_, pd.Timedelta(minutes=30), 0.15))
     return fig
 
 

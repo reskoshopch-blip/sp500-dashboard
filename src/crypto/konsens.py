@@ -81,16 +81,15 @@ MODELS: list[Model] = [
           "Eigene Berechnung aus dem Hyblock-Volume-Delta – nicht identisch mit Hyblocks «Cumulative CVD RSI» (dessen "
           "Formel ist nicht offen). Noch kein Langzeit-Test (Hyblocks Backtest kann den RSI nicht auf den kumulierten "
           "CVD legen) → zählt nur 1 Punkt. Test-Tabelle unten mit den geladenen ~2 Monaten."),
-    Model("trend_1h", "1h", "Langfrist-Trend (21-Wochen-Linie)", "Beide",
-          "Linie = EMA der Tagesschlusskurse über 147 Tage (21 Wochen, «Bull Market Support Band»), nur aus "
-          "abgeschlossenen Tagen. Kurs > Linie + 1 % = Aufwärtstrend → +1, Kurs < Linie − 1 % = Abwärtstrend → −1, "
-          "dazwischen bleibt der letzte Zustand. Zählt dauernd (nicht nur beim Wechsel): Signale mit dem Trend "
-          "kommen leichter durch, Signale gegen den Trend schwerer.",
-          "Seit 2018 (Tagesdaten, 3300 Tage): Kurs über der Linie → 30 Tage danach Ø +5,8 %, 90 Tage Ø +19,1 %; "
-          "unter der Linie → 30 Tage Ø +2,0 %, 90 Tage Ø +10,2 % (alle Tage +4,1 % / +15,1 %). Die Trefferquote ist "
-          "fast gleich (≈ 53–55 %) – der Vorteil liegt in der Grösse: Nur im Aufwärtstrend investiert ×22,6 statt "
-          "×10,2 (Buy & Hold), weil die grossen Abstürze ausgelassen werden. Mit ±1 % Puffer 6,7 Wechsel pro Jahr. "
-          "Achtung: Böden (Boden-Zone) liegen fast immer UNTER der Linie – der Trend bremst Gegen-Trend-Longs."),
+    Model("bodentop_1h", "1h", "Boden & Top (langfristig)", "Long",
+          "Die Tages-Werte von «BTC Boden & Top» im Stundenchart: Boden-Score ≥ 4 (bestes Signal: Angst, Funding, "
+          "Wal-Positionen, Spot-CVD) → +2, solange er gilt. Top-Hitze wird angezeigt, zählt aber NICHT als Short – "
+          "hohe Top-Hitze war historisch Momentum (danach meist weiter hoch). Wert vom Vortag (abgeschlossener Tag).",
+          "Seit 2018 (Tagesdaten, 3300 Tage): Boden-Score ≥ 4 (295 Tage): 7 Tage danach 61 % höher, Ø +2,2 %; 30 Tage "
+          "66 % höher, Ø +6,7 % (alle Tage 53 %, Ø +3,6 %). Boden-Score ≥ 5 (57 Tage): 30 Tage Ø +7,5 %. Top-Hitze ≥ 5 "
+          "(83 Tage): 30 Tage danach 78 % HÖHER, Ø +17,7 % → kein Top-Signal. Gesucht, aber nicht gefunden: ein "
+          "Short aus diesen Daten (Top-Hitze fällt, Gier + Top-CVD, Gier kühlt ab – alles ohne Vorteil). "
+          "90 Tage nach Boden-Score ≥ 4 nur Ø +5,7 % → wirkt über Wochen, nicht Monate."),
     Model("liqheat_1h", "1h", "Liquidations-Heatmap (Magnet)", "Beide",
           "Eigene Heatmap wie bei Hyblock: jede Stunde wird ihr Volumen auf die Liquidationspreise von 100×/50×/25×/"
           "10×/5× verteilt (halb Long unter, halb Short über dem Kurs) und bleibt stehen, bis der Kurs hindurchläuft "
@@ -417,6 +416,25 @@ def langfrist_trend(px: pd.DataFrame, daily: pd.DataFrame, span: int = TREND_SPA
     return d
 
 
+def bodentop_hourly(px: pd.DataFrame, bt: pd.DataFrame, min_score: int = 4) -> pd.DataFrame:
+    """Modell 7 (1h): Boden-&-Top-Tageswerte auf Stunden. Jeder Tag bekommt den Wert des Vortags (abgeschlossen).
+    Nach dem letzten Tag der Tabelle wird weitergetragen (Daten kommen vom PC) – `stale_days` zeigt das Alter."""
+    b = bt.sort_index().copy()
+    b.index = b.index.floor("D")
+    cols = [c for c in ("boden_score", "top_hitze", "boden", "boden_stark", "top_gier", "fg") if c in b]
+    prev = b[cols].shift(1)
+    prev.loc[b.index[-1] + pd.Timedelta(days=1)] = b[cols].iloc[-1]      # heute = Wert von gestern
+    d = px.copy()
+    day = d.index.floor("D")
+    m = prev.reindex(prev.index.union(day.unique())).ffill().reindex(day)
+    for c in cols:
+        d[c] = m[c].to_numpy()
+    d["stale_days"] = np.clip((day - (b.index[-1] + pd.Timedelta(days=1))).days.to_numpy(), 0, None)
+    d["sig_long"] = d["boden_score"].fillna(0) >= min_score
+    d["sig_short"] = False
+    return d
+
+
 def trend_daily(daily: pd.DataFrame, span: int = TREND_SPAN, band: float = TREND_BAND) -> pd.DataFrame:
     """Gleiche Regel auf Tageskerzen – für den Langzeit-Test im Modell."""
     d = daily.copy()
@@ -581,7 +599,7 @@ WEIGHTS: dict[str, tuple[float, float, int]] = {
     "liqlevels_1h": (1, 1, 24),
     "umr_1h": (1, 1, 12),
     "cvdrsi_1h": (0, 1, 12),
-    "trend_1h": (1, 1, 1),            # Dauer-Zustand: zählt solange der Trend gilt
+    "bodentop_1h": (2, 0, 1),         # Dauer-Zustand (Tageswert), stärkster Langzeit-Befund
     "liqheat_1h": (1, 1, 12),         # eigene Schätzung, noch ohne Langzeit-Test → 1 Punkt          # eigene Berechnung, noch ohne Langzeit-Test → 1 Punkt
     # Tag (Haltedauer in Tagen)
     "orderbuch_1d": (1, 1, 14),       # Bid/Ask-Ratio > +0,4 / < −0,2, Vorteil über Wochen

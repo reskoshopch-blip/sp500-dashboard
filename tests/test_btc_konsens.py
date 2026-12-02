@@ -388,3 +388,18 @@ def test_trend_heatmap_and_daily_orderbook():
     r.iloc[250] = -0.6
     ob = ks.orderbuch_tag(pd.DataFrame({"ba_ratio": r}))
     assert ob["abs_short"].sum() == 300 and ob["sig_short"].sum() == 1 and ob["sig_short"].iloc[250]
+
+
+def test_bodentop_hourly_uses_previous_day_and_fills_forward():
+    import pandas as pd
+    from src.crypto import konsens as ks
+    days = pd.date_range("2026-11-20", periods=10, freq="D", tz="UTC")
+    bt = pd.DataFrame({"boden_score": [1, 1, 1, 4, 4, 4, 1, 1, 4, 4], "top_hitze": 1, "close": 60000.0}, index=days)
+    hrs = pd.date_range("2026-11-20", periods=24 * 14, freq="h", tz="UTC")
+    px = pd.DataFrame({"open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0}, index=hrs)
+    d = ks.bodentop_hourly(px, bt)
+    assert not d.loc["2026-11-23 05:00", "sig_long"]        # Tag mit Score 4 zählt erst ab dem Folgetag
+    assert d.loc["2026-11-24 05:00", "sig_long"]
+    assert d["sig_long"].iloc[-1] and d["stale_days"].iloc[-1] > 0   # nach Tabellenende weitergetragen
+    k = ks.konsens_score({"bodentop_1h": d, "liqheat_1h": px.assign(sig_long=False, sig_short=False)})
+    assert k.index.max() == hrs[-1] and k["score"].iloc[-1] == 2
