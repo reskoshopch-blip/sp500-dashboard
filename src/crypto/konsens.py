@@ -169,8 +169,9 @@ def _paged(h: hb.Hyblock, path: str, tf: str, start: int, end: int, **params) ->
     start = max(start, int(time.time()) - MAX_HISTORY_DAYS * 86400)   # Hyblock: höchstens ~1095 Tage zurück
     frames, cur = [], start
     while cur < end:
-        js = h.get(path, coin="BTC", timeframe=tf, limit=1000, sort="asc", startTime=cur,
-                   endTime=min(end, cur + step * 1000), **params)
+        q = dict(coin="BTC", timeframe=tf, limit=1000, sort="asc", startTime=cur, endTime=min(end, cur + step * 1000))
+        q.update(params)                                   # Parameter überschreibbar, None = weglassen
+        js = h.get(path, **{k: v for k, v in q.items() if v is not None})
         d = hb._frame(js)
         if d.empty:
             cur += step * 1000
@@ -345,6 +346,47 @@ def _first_num(d: pd.DataFrame, prefer: tuple[str, ...]) -> pd.Series | None:
     return num[cols[0]] if len(cols) == 1 else None
 
 
+def _p2p_param_sets(h: hb.Hyblock, path: str) -> list[dict]:
+    """Parameter-Varianten für die P2P-Prämie: zuerst aus /endpointInfo (Parameter mit 'usdc' als erlaubtem Wert),
+    dann typische Namen. coin=None heisst: coin=BTC weglassen."""
+    sets: list[dict] = []
+    info = h.endpoint_info(path)
+    names: set[str] = set()
+
+    def walk(o, key=None):
+        if isinstance(o, dict):
+            n = o.get("name") or o.get("param") or o.get("parameter")
+            if isinstance(n, str):
+                names.add(n)
+            for k, v in o.items():
+                if isinstance(k, str) and isinstance(v, (dict, list)):
+                    names.add(k)
+                walk(v, k)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v, key)
+    walk(info)
+    for n in sorted(names):
+        vals = h.allowed(path, n)
+        hit = next((v for v in vals if v.lower() == "usdc"), None)
+        if hit:
+            sets += [{n: hit}, {n: hit, "coin": None}]
+    for n in ("stablecoin", "stableCoin", "dataType", "type", "asset", "currency", "coin", "coinType"):
+        for v in ("usdc", "USDC"):
+            sets += [{n: v}, {n: v, "coin": None}] if n != "coin" else [{n: v}]
+    sets += [{"coin": None}, {}]
+    out, seen = [], set()
+    for d in sets:
+        k = tuple(sorted(d.items(), key=lambda x: x[0]))
+        if k not in seen:
+            seen.add(k)
+            out.append(d)
+    return out
+
+
+CUM_ANCHOR = "2025-11-01"   # Start der Summe – wie der Beginn von Jonas' Hyblock-Chart (dort «Cumulative»)
+
+
 def inputs_4h(bars: int = 1500, key: str | None = None, end: int | None = None) -> pd.DataFrame:
     """4h-Daten für Jonas' Chart: USDC-P2P-Prämie, Funding, Bid/Ask 5–10 % Spot, Liq-Level-Anzahl-Delta.
     Jedes Feld ist optional; attrs['info'] sagt, was gefunden wurde."""
@@ -353,9 +395,10 @@ def inputs_4h(bars: int = 1500, key: str | None = None, end: int | None = None) 
     start = end - hb.TF_SECONDS["4h"] * bars
     out, info = {}, {}
     try:
+        p2p_paths = list(dict.fromkeys(_catalog_find(h, r"p2p") + list(P2P_PATHS)))
+        p2p_params = _p2p_param_sets(h, p2p_paths[0]) if p2p_paths else []
         tries = [
-            ("p2p", list(dict.fromkeys(_catalog_find(h, r"p2p") + list(P2P_PATHS))),
-             [dict(coin="usdc"), dict(stablecoin="usdc"), {}], ("usdc", "premium", "value", "p2pPremium")),
+            ("p2p", p2p_paths, p2p_params, ("usdc", "USDC", "premium", "value", "p2pPremium")),
             ("funding", list(FUNDING_PATHS), [dict(exchange=hb.PERP_EX), {}],
              ("fundingRate", "predicted", "predictedFundingRate", "value", "rate")),
         ]
@@ -365,7 +408,7 @@ def inputs_4h(bars: int = 1500, key: str | None = None, end: int | None = None) 
                     try:
                         d = _paged(h, path, "4h", start, end, **params)
                     except Exception as exc:  # noqa: BLE001
-                        info[f"{name}:{path}"] = str(exc)[:80]
+                        info[f"{name}:{path}:{params}"] = str(exc)[:220]
                         continue
                     v = _first_num(d, prefer)
                     if v is not None and v.notna().any():
@@ -386,9 +429,13 @@ def inputs_4h(bars: int = 1500, key: str | None = None, end: int | None = None) 
     finally:
         h.close()
     try:
-        lq = liqlevel_inputs("4h", bars, key, end)
+        anchor = int(pd.Timestamp(CUM_ANCHOR, tz="UTC").timestamp())
+        need = max(bars, int((end - anchor) / hb.TF_SECONDS["4h"]) + 10)
+        lq = liqlevel_inputs("4h", need, key, end)
         if "count_delta" in lq:
-            out["count_delta"] = lq["count_delta"]
+            cd = lq["count_delta"]
+            out["count_delta"] = cd
+            out["count_cum"] = cd[cd.index >= pd.Timestamp(CUM_ANCHOR, tz="UTC")].fillna(0).cumsum()
     except Exception as exc:  # noqa: BLE001
         info["liq"] = str(exc)[:80]
     df = pd.DataFrame(out).sort_index()
@@ -406,8 +453,8 @@ def signals_4h(key: str, d: pd.DataFrame) -> pd.DataFrame:
     elif key == "funding_4h" and "funding" in d:
         d["val"] = d["funding"]
         d["sig_long"] = d["funding"] < -0.0125
-    elif key == "liqcount_4h" and "count_delta" in d:
-        d["val"] = d["count_delta"].fillna(0).cumsum()
+    elif key == "liqcount_4h" and ("count_cum" in d or "count_delta" in d):
+        d["val"] = d["count_cum"] if "count_cum" in d else d["count_delta"].fillna(0).cumsum()
         d["sig_short"] = d["val"] > 110
         d["sig_long"] = d["val"] < -56
     elif key == "ob510_4h" and "ba510" in d:

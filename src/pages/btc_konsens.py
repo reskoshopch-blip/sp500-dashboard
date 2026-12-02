@@ -1248,8 +1248,12 @@ def view_4h(m: ks.Model, ctx: dict) -> int | None:
     px = px.set_index("ts")[["open", "high", "low", "close"]]
     full = ks.signals_4h(m.key, px.join(inp, how="left"))
     if full["val"].isna().all():
-        st.warning("Diese Hyblock-Daten liefert die API gerade nicht (Endpunkt-Name unbekannt). Schick mir einen "
-                   f"Screenshot davon: {str(getattr(inp, 'attrs', {}).get('info', ''))[:300]}")
+        info = getattr(inp, "attrs", {}).get("info", {}) or {}
+        pref = m.key.split("_")[0]
+        rel = {k: v for k, v in info.items() if k.startswith(pref)} or info
+        st.warning("Diese Hyblock-Daten liefert die API gerade nicht. Schick mir einen Screenshot der Details:")
+        with st.expander("Details (für Claude)"):
+            st.code("\n".join(f"{k}: {v}" for k, v in list(rel.items())[:12]) or "keine Infos")
         return None
     d, future = _cut(full, replay, cut)
     if d.empty:
@@ -1309,13 +1313,17 @@ def chart_4h(d: pd.DataFrame, m: ks.Model, mode: str, future: pd.DataFrame | Non
     for y, c in ks.LINES_4H.get(m.key, ()):
         fig.add_hline(y=y, line=dict(color=cmap[c], dash="dash", width=1.2), row=2, col=1)
     shapes = []
-    for col, c in (("sig_long", GREEN), ("sig_short", RED)):
+    for col, c, op in (("sig_long", GREEN, 0.35), ("sig_short", RED, 0.35), ("info_long", GREEN, 0.18)):
+        if col not in d:
+            continue
         for t in d.index[d[col].fillna(False).astype(bool)]:
             shapes.append(dict(type="rect", xref="x", yref="paper", x0=t - pd.Timedelta(hours=2),
-                               x1=t + pd.Timedelta(hours=2), y0=0, y1=1, fillcolor=c, opacity=0.35,
+                               x1=t + pd.Timedelta(hours=2), y0=0, y1=1, fillcolor=c, opacity=op,
                                line_width=0, layer="below"))
     fig.update_xaxes(rangeslider_visible=False)
-    base_layout(fig, mode, f"BTC 4h – {m.name}: grün = Long, rot = Short (gestrichelt = deine Schwellen)", height=620)
+    extra = " · hellgrün = Bids > 0,67 (nur Info)" if "info_long" in d else ""
+    base_layout(fig, mode, f"BTC 4h – {m.name}: grün = Long, rot = Short{extra} (gestrichelt = deine Schwellen)",
+                height=620)
     fig.update_layout(bargap=0, shapes=list(fig.layout.shapes) + shapes)
     return fig
 

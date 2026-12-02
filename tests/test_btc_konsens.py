@@ -526,3 +526,21 @@ def test_signals_4h():
     k = ks.konsens_score({"p2p_4h": ks.signals_4h("p2p_4h", d), "funding_4h": ks.signals_4h("funding_4h", d)},
                          threshold=ks.THRESHOLD_4H)
     assert k["kons_long"].iloc[1]
+
+
+def test_p2p_param_sets_and_paged_override():
+    from src.crypto import konsens as ks
+
+    class H:
+        calls = []
+        def endpoint_info(self, path):
+            return {"parameters": [{"name": "stablecoin", "allowedValues": ["usdt", "usdc"]}]}
+        def allowed(self, path, n):
+            return ["usdt", "usdc"] if n == "stablecoin" else []
+        def get(self, path, **p):
+            H.calls.append(p)
+            return {"data": []}
+    sets = ks._p2p_param_sets(H(), "stablecoinPremiumP2P")
+    assert sets[0] == {"stablecoin": "usdc"} and {"stablecoin": "usdc", "coin": None} in sets
+    ks._paged(H(), "x", "4h", 1_767_225_600, 1_767_225_600 + 3600 * 8, coin=None, stablecoin="usdc")
+    assert "coin" not in H.calls[-1] and H.calls[-1]["stablecoin"] == "usdc"
