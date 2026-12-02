@@ -389,6 +389,8 @@ def _p2p_param_sets(h: hb.Hyblock, path: str) -> list[dict]:
     return out
 
 
+CUM_PATHS = ("cumulativeLiqLevel", "cumulativeLiqLevels", "liqLevelsCountCumulative", "cumulativeLiqLevelCount",
+             "liquidationLevelsCumulative")
 CUM_ANCHOR = "2025-11-01"   # Start der Summe – wie der Beginn von Jonas' Hyblock-Chart (dort «Cumulative»)
 
 
@@ -433,6 +435,38 @@ def inputs_4h(bars: int = 1500, key: str | None = None, end: int | None = None) 
             info["ba510"] = str(exc)[:80]
     finally:
         h.close()
+    # Hyblocks eigener Indikator «LiqLevelsCount – Delta Cumulative» (Lookback 0) – erst den echten Endpunkt probieren
+    h = hb.Hyblock(key)
+    try:
+        paths = list(dict.fromkeys(_catalog_find(h, r"cumul") + list(CUM_PATHS)))
+        for path in paths:
+            lb = [v for n in ("lookback", "lookbackPeriod", "period") for v in h.allowed(path, n)]
+            psets = [dict(exchange=hb.PERP_EX, lookback="0"), dict(exchange=hb.PERP_EX), {},
+                     dict(exchange=hb.PERP_EX, lookbackPeriod="0")]
+            if lb:
+                psets.insert(0, dict(exchange=hb.PERP_EX, lookback=lb[0]))
+            for params in psets:
+                try:
+                    d = _paged(h, path, "4h", start, end, **params)
+                except Exception as exc:  # noqa: BLE001
+                    info[f"liqcum:{path}:{params}"] = str(exc)[:220]
+                    continue
+                if d.empty:
+                    info[f"liqcum:{path}:{params}"] = "leer"
+                    continue
+                cols = [c for c in d.columns if "delta" in str(c).lower()]
+                pick = next((c for c in cols if "count" in str(c).lower()), cols[0] if cols else None)
+                v = pd.to_numeric(d[pick], errors="coerce") if pick is not None else _delta_col(d)
+                info[f"liqcum:{path}:{params}"] = f"ok {pick} · Felder {list(d.columns)[:8]}" if v is not None \
+                    else f"Felder {list(d.columns)[:8]}"
+                if v is not None and v.notna().any():
+                    out["count_cum_hb"] = v
+                    info["liqcum"] = f"{path} {params} Feld {pick}"
+                    break
+            if "count_cum_hb" in out:
+                break
+    finally:
+        h.close()
     try:
         anchor = int(pd.Timestamp(CUM_ANCHOR, tz="UTC").timestamp())
         need = max(bars, int((end - anchor) / hb.TF_SECONDS["4h"]) + 10)
@@ -458,8 +492,11 @@ def signals_4h(key: str, d: pd.DataFrame) -> pd.DataFrame:
     elif key == "funding_4h" and "funding" in d:
         d["val"] = d["funding"]
         d["sig_long"] = d["funding"] < -0.005
-    elif key == "liqcount_4h" and ("count_cum" in d or "count_delta" in d):
-        d["val"] = d["count_cum"] if "count_cum" in d else d["count_delta"].fillna(0).cumsum()
+    elif key == "liqcount_4h" and ("count_cum_hb" in d or "count_cum" in d or "count_delta" in d):
+        if "count_cum_hb" in d and d["count_cum_hb"].notna().any():
+            d["val"] = d["count_cum_hb"].ffill()            # Hyblocks eigene kumulierte Linie
+        else:
+            d["val"] = d["count_cum"] if "count_cum" in d else d["count_delta"].fillna(0).cumsum()
         d["sig_short"] = d["val"] > 110
         d["sig_long"] = d["val"] < -56
     elif key == "ob510_4h" and "ba510" in d:
