@@ -188,6 +188,13 @@ def page() -> None:
     st.caption("Konsens aus getesteten Modellen · grün ab +3, rot ab −3, mind. 2 Modelle einig · "
                "📱 wischen = nächstes/voriges Modell")
     st.iframe(SWIPE_JS, height=1)        # Wisch-Steuerung (läuft im selben Ursprung wie die App)
+    rp = st.toggle("⏪ Replay – ALLE BTC-Modelle gleichzeitig in die Vergangenheit (Safe Trades, 1h, 4h, 1d)",
+                   key="ks_replay")
+    cut, fut = (replay_controls("ks") if rp else (None, True))
+    st.session_state["_ks_rp"] = {"replay": rp, "cut": cut, "future": fut}
+    if rp:
+        st.caption(f"⏪ Alle Reiter zeigen den Stand vom {cut.tz_convert('Europe/Zurich'):%d.%m.%Y %H:%M} (Zürich). "
+                   "Innerhalb von 10 Tagen wird nichts neu geladen → flüssiges Durchklicken.")
     tabs = st.tabs(["🛡️ Safe Trades"] + [f"{tf}  ({len(ks.models_for(tf))}/{ks.SLOTS[tf]})" for tf in ks.SLOTS])
     with tabs[0]:
         safe_tab()
@@ -204,10 +211,8 @@ def safe_tab() -> None:
     if not hb.api_key():
         st.info("Braucht den Hyblock-Schlüssel.")
         return
-    replay = st.toggle("⏪ Replay – zurück in die Vergangenheit", key="sf_replay")
-    cut, show_future = None, True
-    if replay:
-        cut, show_future = replay_controls("sf")
+    g = st.session_state.get("_ks_rp", {"replay": False, "cut": None, "future": True})
+    replay, cut, show_future = g["replay"], g["cut"], g["future"]
     bucket = int(time.time() // 300)
     with st.spinner("Lade Kurse, Wal-CVD und Liquidation-Levels …"):
         px, e1 = _hourly_px(replay, cut)
@@ -366,13 +371,7 @@ def timeframe_tab(tf: str) -> None:
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
         st.info("Für diese Zeiteinheit sind noch keine Modelle eingetragen.")
         return
-    ctx = {"replay": False, "cut": None, "future": True}
-    if tf in ("1h", "4h"):
-        pre = "ks" if tf == "1h" else f"ks{tf}"
-        ctx["replay"] = st.toggle("⏪ Replay – zurück in die Vergangenheit (gilt für alle Modelle)",
-                                  key=f"{pre}_replay" if tf != "1h" else "ks_replay")
-        if ctx["replay"]:
-            ctx["cut"], ctx["future"] = replay_controls(pre)
+    ctx = dict(st.session_state.get("_ks_rp", {"replay": False, "cut": None, "future": True}))   # globales Replay
     # Reiter: Konsens + ein Reiter je Modell → am Handy nach links/rechts wischen
     tabs = st.tabs(["🧭 Konsens"] + [f"{i + 1} · {SHORT.get(m.key, m.name)}" for i, m in enumerate(models)])
     for tab, m in zip(tabs[1:], models):
@@ -1508,6 +1507,14 @@ def cvdrsi_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None)
     return fig
 
 
+def _day_cut(d: pd.DataFrame, ctx: dict) -> pd.DataFrame:
+    """Replay für Tagesdaten: nur Tage, die zum Zeitpunkt schon abgeschlossen waren."""
+    if not ctx.get("replay") or ctx.get("cut") is None or d.empty:
+        return d
+    idx = d.index if d.index.tz is not None else d.index.tz_localize("UTC")
+    return d[(idx + pd.Timedelta(days=1)) <= ctx["cut"]]
+
+
 def orderbuch_day_view(m: ks.Model, ctx: dict) -> int | None:
     st.subheader(f"Modell 1 · {m.name}")
     st.caption(m.rule)
@@ -1530,6 +1537,7 @@ def orderbuch_day_view(m: ks.Model, ctx: dict) -> int | None:
     o.index = o.index.floor("D")
     d = ks.orderbuch_tag(o[~o.index.duplicated(keep="last")]).join(
         px.set_index("ts")[["open", "high", "low", "close"]], how="inner")
+    d = _day_cut(d, ctx)
     if d.empty:
         st.error("Kurse und Orderbuch-Daten passen zeitlich nicht zusammen.")
         return None
@@ -1576,7 +1584,10 @@ def boden_view(m: ks.Model, ctx: dict) -> int | None:
         st.info("Noch keine Tagesdaten – auf dem PC `pizza.bat` bzw. `btc_boden.bat` laufen lassen, dann erscheinen "
                 "sie nach dem Cloud-Sync hier.")
         return None
-    d = ks.boden_zone(_boden_table(p.stat().st_mtime))
+    d = _day_cut(ks.boden_zone(_boden_table(p.stat().st_mtime)), ctx)
+    if d.empty:
+        st.warning("Für diesen Zeitpunkt gibt es keine Tagesdaten.")
+        return None
     last = d.iloc[-1]
     recent = d["sig_long"].tail(30).any()
     vote = 1 if last["sig_long"] else (-1 if last["sig_short"] else None)
