@@ -1199,8 +1199,10 @@ def boden_view(m: ks.Model, ctx: dict) -> int | None:
     else:
         st.info(f"**⚪ Keine Boden-Zone**{fgt}" + (" · Boden-Zone in den letzten 30 Tagen (zählt im Konsens)" if recent
                                                   else "") + f" · Stand {d.index[-1]:%d.%m.%Y}")
-    span = st.radio("Zeitraum", ["1 Jahr", "3 Jahre", "Alles"], index=2, horizontal=True, key="ks_span_b1")
-    view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=365 * int(span[0]))]
+    span = st.radio("Zeitraum", ["6 Monate", "1 Jahr", "3 Jahre", "Alles"], index=0, horizontal=True,
+                    key="ks_span_b1")
+    days = {"6 Monate": 183, "1 Jahr": 365, "3 Jahre": 1095}.get(span)
+    view = d if days is None else d[d.index >= d.index.max() - pd.Timedelta(days=days)]
     plot(boden_chart(view, theme_mode()), key="ks_boden_chart")
     st.markdown("##### Test")
     st.caption("**Seit 2018:** " + m.tested)
@@ -1222,32 +1224,52 @@ def boden_view(m: ks.Model, ctx: dict) -> int | None:
 
 
 def boden_chart(d: pd.DataFrame, mode: str) -> go.Figure:
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.7, 0.3])
-    fig.add_trace(go.Scatter(x=d.index, y=d["close"], name="BTC", line=dict(color="#e0e0e0", width=1.3)), row=1, col=1)
-    shapes = []
-    for col, c, op in (("sig_long", GREEN, 0.25), ("top_gier", RED, 0.15)):
+    """Wie auf «BTC Boden & Top»: Kurs mit Boden-Zone/Gier, darunter Boden-Score/Top-Hitze und Fear & Greed."""
+    pal = PALETTE[mode]
+    has_score = "boden_score" in d and d["boden_score"].notna().any()
+    rows = 3 if has_score else 2
+    fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.035,
+                        row_heights=[0.6, 0.2, 0.2] if has_score else [0.7, 0.3])
+    fig.add_trace(go.Scatter(x=d.index, y=d["close"], name="BTC", line=dict(color=pal["text"], width=1.5),
+                             hovertemplate="%{x|%d.%m.%Y}: %{y:,.0f} $<extra></extra>"), row=1, col=1)
+    for col, c, op in (("sig_long", GREEN, 0.2), ("top_gier", RED, 0.15)):
         if col not in d:
             continue
-        s = d[col].fillna(False).astype(bool)
-        grp = (s != s.shift()).cumsum()
-        for _, g in d[s].groupby(grp[s]):
-            shapes.append(dict(type="rect", xref="x", yref="paper", x0=g.index[0] - pd.Timedelta(hours=12),
-                               x1=g.index[-1] + pd.Timedelta(hours=12), y0=0, y1=1, fillcolor=c, opacity=op,
-                               line_width=0, layer="below"))
+        from src.crypto.boden_top import episodes            # wie auf «BTC Boden & Top»: Lücken ≤ 10 Tage = eine Zone
+        for a, b in episodes(d, col):
+            fig.add_vrect(x0=a - pd.Timedelta(hours=12), x1=b + pd.Timedelta(hours=12),
+                          fillcolor=c, opacity=op, line_width=0, layer="below", row="all", col=1)
+            if col == "sig_long":                       # Kurs am ersten Tag der Zone
+                px0 = d.loc[a, "close"]
+                fig.add_annotation(x=a, y=np.log10(d.loc[a:b, "high"].max() if "high" in d else d.loc[a:b, "close"].max()),
+                                   text=f"Start {px0 / 1e3:.1f}k", showarrow=False, yshift=16, xanchor="left",
+                                   font=dict(size=10, color=GREEN), row=1, col=1)
     if "boden_stark" in d and d["boden_stark"].fillna(False).any():
         st_ = d[d["boden_stark"].fillna(False).astype(bool)]
-        fig.add_trace(go.Scatter(x=st_.index, y=st_["close"] * 0.93, mode="markers", name="Starkes Boden-Signal",
-                                 marker=dict(symbol="triangle-up", size=12, color=GREEN)), row=1, col=1)
+        fig.add_trace(go.Scatter(x=st_.index, y=st_["close"] * 0.95, mode="markers", name="Starkes Boden-Signal",
+                                 marker=dict(symbol="triangle-up", size=11, color=GREEN),
+                                 hovertemplate="%{x|%d.%m.%Y}<extra>starkes Signal</extra>"), row=1, col=1)
+    r_fg = 2
+    if has_score:
+        r_fg = 3
+        fig.add_trace(go.Bar(x=d.index, y=d["boden_score"].fillna(0), name="Boden-Score", marker_color=GREEN,
+                             hovertemplate="Boden-Score %{y:.0f}<extra></extra>"), row=2, col=1)
+        if "top_hitze" in d:
+            fig.add_trace(go.Bar(x=d.index, y=-d["top_hitze"].fillna(0), name="Top-Hitze", marker_color=RED,
+                                 customdata=d["top_hitze"].fillna(0),
+                                 hovertemplate="Top-Hitze %{customdata:.0f}<extra></extra>"), row=2, col=1)
+        fig.add_hline(y=4, line=dict(color=GREEN, dash="dot", width=1), row=2, col=1)
+        fig.update_yaxes(title_text="Score", row=2, col=1)
     if "fg" in d:
-        fig.add_trace(go.Scatter(x=d.index, y=d["fg"], name="Fear & Greed", line=dict(color="#ff7043", width=1)),
-                      row=2, col=1)
+        fig.add_trace(go.Scatter(x=d.index, y=d["fg"], name="Fear & Greed", line=dict(color="#ff7043", width=1.2),
+                                 hovertemplate="F&G %{y:.0f}<extra></extra>"), row=r_fg, col=1)
         for y, c in ((75, RED), (20, GREEN)):
-            fig.add_hline(y=y, line=dict(color=c, dash="dash", width=1), row=2, col=1)
-        fig.update_yaxes(title_text="F&G", range=[0, 100], row=2, col=1)
+            fig.add_hline(y=y, line=dict(color=c, dash="dash", width=1), row=r_fg, col=1)
+        fig.update_yaxes(title_text="F&G", range=[0, 100], row=r_fg, col=1)
     fig.update_yaxes(type="log", title_text="BTC (log.)", row=1, col=1)
-    base_layout(fig, mode, "BTC Tag – grün = Boden-Zone (zählt), rot = Gier (nur Info), Dreieck = starkes Signal",
-                height=640)
-    fig.update_layout(legend=dict(orientation="h", y=-0.1), shapes=list(fig.layout.shapes) + shapes)
+    base_layout(fig, mode, "BTC Tag – grün = Boden-Zone (zählt), rot = Gier (nur Info), ▲ = starkes Signal",
+                height=700)
+    fig.update_layout(hovermode="x unified", bargap=0, barmode="relative")
     return fig
 
 
