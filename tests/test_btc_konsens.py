@@ -458,3 +458,19 @@ def test_flush_and_market_order_parsing():
             return {"data": [{"openDate": 1_767_225_600 + i * 3600, "buyCount": 2, "sellCount": 3} for i in range(5)]}
     s = ks.market_orders(H(), "1h", 1_767_225_600, 1_767_225_600 + 5 * 3600)
     assert s is not None and (s == 5).all() and "marketOrderCount" in ks.market_orders.last_info
+
+
+def test_safe_trades():
+    import numpy as np
+    import pandas as pd
+    from src.crypto import konsens as ks
+    n = 900
+    idx = pd.date_range("2026-01-01", periods=n, freq="h", tz="UTC")
+    c = np.full(n, 100.0)
+    c[500:] = 96.0                      # −4 % → Long A
+    c[700:] = 99.0                      # +3,1 % → Short B (ohne Liq-Daten)
+    px = pd.DataFrame({"open": c, "high": c, "low": c, "close": c}, index=idx)
+    w = np.where((np.arange(n) >= 480) & (np.arange(n) < 520), 1e6, -1e6)
+    d = ks.safe_trades(pd.DataFrame({"vd_whale": w}, index=idx), px)
+    assert d["safe_long_a"].iloc[500] and not d["safe_long_b"].iloc[500]
+    assert d["safe_short_b"].iloc[700] and not d["safe_short_a"].any()

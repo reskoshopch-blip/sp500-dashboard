@@ -246,6 +246,47 @@ def market_orders(h: hb.Hyblock, tf: str, start: int, end: int) -> pd.Series | N
 market_orders.last_info = ""
 
 
+# ── Safe Trades: die Kombinationen mit der höchsten Trefferquote (Hyblock, 2 J., 1h) ──
+SAFE = [
+    # key, Richtung, Name, Regel, Hyblock-Test, Halten (Std.)
+    ("safe_long_a", "Long", "🟢 Long A · Kurs −3 % + Wale kaufen",
+     "Kurs in 24 Std. ≥ 3 % gefallen UND Wal-CVD (100k–10M, Binance Perp) 24 Std. netto gekauft",
+     "17 Std. · 1 Tag danach 17/17 höher, Ø +3,1 % · 3 Tage 76 %, Ø +2,3 % · am 1. Tag Ø +3,9 % dafür / −1,4 % "
+     "dagegen. Nur 3–4 Ereignisse → 100 % ist Glück.", 24),
+    ("safe_long_b", "Long", "🟢 Long B · Kurs −2 % + Wale kaufen",
+     "Kurs in 24 Std. ≥ 2 % gefallen UND Wal-CVD 24 Std. netto gekauft (= Modell 3)",
+     "69 Std. · 1 Tag danach 81 % höher, Ø +1,6 % · 3 Tage 67 %, Ø +1,2 % · am 1. Tag Ø +3,2 % dafür / −1,9 % "
+     "dagegen.", 24),
+    ("safe_short_a", "Short", "🔴 Short A · Kurs +2 % + Wale verkaufen + überlongt",
+     "Kurs in 24 Std. ≥ 2 % gestiegen UND Wal-CVD 24 Std. netto verkauft UND Liquidation-Level-Delta > 95. "
+     "Perzentil (30 Tage, viele Longs offen)",
+     "30 Std. · 1 Tag danach 67 % tiefer, Ø −1,2 % · 3 Tage 93 % tiefer, Ø −1,9 % · am 1. Tag Ø +2,3 % dafür / "
+     "−1,0 % dagegen.", 72),
+    ("safe_short_b", "Short", "🔴 Short B · Kurs +3 % + Wale verkaufen",
+     "Kurs in 24 Std. ≥ 3 % gestiegen UND Wal-CVD 24 Std. netto verkauft",
+     "100 Std. · 1 Tag danach 66 % tiefer, Ø −0,8 % · 3 Tage 79 % tiefer, Ø −1,8 % · am 1. Tag Ø +2,2 % dafür / "
+     "−1,3 % dagegen.", 72),
+]
+
+
+def safe_trades(cvd: pd.DataFrame, px: pd.DataFrame, liq: pd.DataFrame | None = None) -> pd.DataFrame:
+    """cvd: vd_whale (sonst vd_all), px: open/high/low/close, liq: size_delta/count_delta (optional, für Short A)."""
+    d = px.join(cvd, how="inner")
+    w = d["vd_whale"] if "vd_whale" in d else d["vd_all"]
+    d["whale24"] = w.rolling(24, min_periods=24).sum()
+    d["ret24"] = d["close"] / d["close"].shift(24) - 1
+    if liq is not None and len(liq):
+        base = "size_delta" if "size_delta" in liq else "count_delta"
+        d["p_liq"] = _pct(liq[base]).reindex(d.index)
+    else:
+        d["p_liq"] = np.nan
+    d["safe_long_a"] = (d["ret24"] <= -0.03) & (d["whale24"] > 0)
+    d["safe_long_b"] = (d["ret24"] <= -0.02) & (d["whale24"] > 0) & ~d["safe_long_a"]
+    d["safe_short_a"] = (d["ret24"] >= 0.02) & (d["whale24"] < 0) & (d["p_liq"] > 95)
+    d["safe_short_b"] = (d["ret24"] >= 0.03) & (d["whale24"] < 0) & ~d["safe_short_a"]
+    return d
+
+
 def flush(df: pd.DataFrame, hi: float = 97, drop: float = -0.03, bars: int = 24) -> pd.DataFrame:
     """Modell 9 (1h): Liquidations-Flush. Long-Liquidationen > 97. Perzentil UND Market Orders > 97. Perzentil
     (je 30 Tage) UND Kurs in 24 Std. ≥ 3 % gefallen → Ausverkauf mit Panik-Volumen → Bounce."""

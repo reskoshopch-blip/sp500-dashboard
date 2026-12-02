@@ -164,10 +164,113 @@ def page() -> None:
     st.caption("Konsens aus getesteten Modellen · grün ab +3, rot ab −3, mind. 2 Modelle einig · "
                "📱 wischen = nächstes/voriges Modell")
     st.iframe(SWIPE_JS, height=1)        # Wisch-Steuerung (läuft im selben Ursprung wie die App)
-    tabs = st.tabs([f"{tf}  ({len(ks.models_for(tf))}/{ks.SLOTS[tf]})" for tf in ks.SLOTS])
-    for tab, tf in zip(tabs, ks.SLOTS):
+    tabs = st.tabs(["🛡️ Safe Trades"] + [f"{tf}  ({len(ks.models_for(tf))}/{ks.SLOTS[tf]})" for tf in ks.SLOTS])
+    with tabs[0]:
+        safe_tab()
+    for tab, tf in zip(tabs[1:], ks.SLOTS):
         with tab:
             timeframe_tab(tf)
+
+
+def safe_tab() -> None:
+    st.subheader("🛡️ Safe Trades")
+    st.caption("Nur die Kombinationen mit der höchsten Trefferquote im Hyblock-Test (BTC 1h, 2 Jahre). Gemeinsamer "
+               "Kern: die Wale handeln GEGEN die Kursbewegung. Selten, dafür mit gutem Einstieg. "
+               "Long hält eher 1 Tag, Short eher 3 Tage.")
+    if not hb.api_key():
+        st.info("Braucht den Hyblock-Schlüssel.")
+        return
+    bucket = int(time.time() // 300)
+    with st.spinner("Lade Kurse, Wal-CVD und Liquidation-Levels …"):
+        px, e1 = _hourly_px(False, None)
+        res, e2 = _cvd("1h", 1500, bucket)
+        lq, e3 = _liq("1h", 1500, bucket)
+    if e1 or px is None:
+        st.error(f"Binance-Kurse nicht abrufbar: {e1}")
+        return
+    if e2 or res is None or res[0].empty:
+        st.error(f"Hyblock-CVD nicht abrufbar: {e2}")
+        return
+    liq = lq[0] if (lq is not None and not e3) else None
+    if liq is None:
+        st.caption("⚠️ Liquidation-Levels nicht abrufbar – Short A kann nicht anschlagen.")
+    d = ks.safe_trades(res[0], px[["open", "high", "low", "close"]], liq)
+    if d.empty:
+        st.warning("Kurse und Hyblock-Daten passen zeitlich nicht zusammen.")
+        return
+    last = d.iloc[-1]
+    cols = st.columns(len(ks.SAFE))
+    for c, (key, side, name, rule, test, hold) in zip(cols, ks.SAFE):
+        on = bool(d[key].tail(hold // 2).any())
+        when = d.index[d[key]].max() if d[key].any() else None
+        c.markdown(f"**{name}**")
+        if on:
+            (c.success if side == "Long" else c.error)("AKTIV")
+        else:
+            c.info("–")
+        c.caption((f"Zuletzt {when.tz_convert('Europe/Zurich'):%d.%m. %H:%M}" if when is not None else "Noch nie im Zeitraum"))
+    st.caption(f"Jetzt: Kurs 24 h {last['ret24']:+.1%} · Wal-CVD 24 h {last['whale24'] / 1e6:+.1f} Mio. · "
+               f"Liq-Level-Perzentil {last['p_liq']:.0f}" if pd.notna(last["p_liq"]) else
+               f"Jetzt: Kurs 24 h {last['ret24']:+.1%} · Wal-CVD 24 h {last['whale24'] / 1e6:+.1f} Mio.")
+    span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=2, horizontal=True, key="ks_span_safe")
+    view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
+    plot(safe_chart(view, theme_mode()), key="ks_safe_chart")
+    st.markdown("##### Regeln und Hyblock-Test (2 Jahre)")
+    st.dataframe(pd.DataFrame([{"Signal": n, "Regel": r, "Test": t} for _, _, n, r, t, _ in ks.SAFE]),
+                 hide_index=True, width="stretch", key="ks_safe_rules")
+    st.markdown("##### Alle Signale im geladenen Zeitraum – und was daraus wurde")
+    rows = []
+    for key, side, name, *_ in ks.SAFE:
+        sgn = 1 if side == "Long" else -1
+        for t in d.index[_episodes(d[key], 12)]:
+            i = d.index.get_loc(t)
+            p0 = d["close"].iloc[i]
+            nxt = d.iloc[i + 1:i + 25]
+            r = {"Zeit (Zürich)": t.tz_convert("Europe/Zurich").strftime("%d.%m.%Y %H:%M"), "Signal": name,
+                 "Kurs": round(p0)}
+            for h in (24, 72):
+                r[f"nach {h // 24} T."] = (d["close"].iloc[i + h] / p0 - 1) * sgn if i + h < len(d) else np.nan
+            if len(nxt):
+                fav = (nxt["high"].max() / p0 - 1) if sgn == 1 else (1 - nxt["low"].min() / p0)
+                adv = (nxt["low"].min() / p0 - 1) if sgn == 1 else (1 - nxt["high"].max() / p0)
+                r["beste Bew. 24 h"], r["Gegenbew. 24 h"] = fav, adv
+            rows.append(r)
+    if rows:
+        tab = pd.DataFrame(rows).sort_values("Zeit (Zürich)", ascending=False)
+        st.dataframe(tab, hide_index=True, width="stretch", key="ks_safe_tab",
+                     column_config={k: PCT for k in ("nach 1 T.", "nach 3 T.", "beste Bew. 24 h", "Gegenbew. 24 h")})
+        done = tab.dropna(subset=["nach 1 T."])
+        if len(done):
+            st.caption(f"Live-Bilanz im Zeitraum: {int((done['nach 1 T.'] > 0).sum())} von {len(done)} Signalen nach "
+                       f"1 Tag im Plus · Renditen in Trade-Richtung (Short: positiv = Kurs gefallen).")
+    else:
+        st.info("Im geladenen Zeitraum gab es noch kein Safe-Trade-Signal – sie sind bewusst selten.")
+    st.caption("Ich bin kein Finanzberater – das sind Testergebnisse, keine Empfehlung. Kosten sind nicht abgezogen; "
+               "Signale liegen zeitlich gehäuft, live eher 60–70 % erwarten.")
+
+
+def safe_chart(d: pd.DataFrame, mode: str) -> go.Figure:
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.72, 0.28])
+    fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
+                                 name="BTCUSDT", increasing_line_color="#9e9e9e", decreasing_line_color="#616161",
+                                 increasing_fillcolor="#bdbdbd", decreasing_fillcolor="#757575"), row=1, col=1)
+    marks = {"safe_long_a": ("triangle-up", GREEN, 16, 0.985), "safe_long_b": ("triangle-up", "#7fd8b0", 11, 0.99),
+             "safe_short_a": ("triangle-down", RED, 16, 1.015), "safe_short_b": ("triangle-down", "#f19a99", 11, 1.01)}
+    for key, side, name, *_ in ks.SAFE:
+        sym, col, size, off = marks[key]
+        e = d[_episodes(d[key], 12)]
+        if len(e):
+            y = e["low"] * off if side == "Long" else e["high"] * off
+            fig.add_trace(go.Scatter(x=e.index, y=y, mode="markers", name=name,
+                                     marker=dict(symbol=sym, size=size, color=col, line=dict(width=1, color="#222")),
+                                     hovertemplate="%{x|%d.%m. %H:%M}<br>" + name + "<extra></extra>"), row=1, col=1)
+    fig.add_trace(go.Bar(x=d.index, y=d["whale24"] / 1e6, name="Wal-CVD 24 h (Mio.)",
+                         marker_color=np.where(d["whale24"] > 0, GREEN, RED)), row=2, col=1)
+    fig.update_yaxes(title_text="Wale", row=2, col=1)
+    fig.update_xaxes(rangeslider_visible=False)
+    base_layout(fig, mode, "BTC 1h – Safe Trades: ▲ Long (gross = A), ▼ Short (gross = A)", height=640)
+    fig.update_layout(bargap=0)
+    return fig
 
 
 SHORT = {"kapitulation_1h": "Kapitulation", "orderbuch_1h": "Orderbuch", "cvd_div_1h": "CVD-Div.",
