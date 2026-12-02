@@ -608,6 +608,7 @@ WEIGHTS: dict[str, tuple[float, float, int]] = {
 }
 EPISODIC = {"liqlevels_1h": 12, "cvdrsi_1h": 12, "liqheat_1h": 12}   # neue Phase erst nach 12 Std. ohne Signal
 THRESHOLD = 3          # kein Modell allein erreicht 3 Punkte → es braucht immer mindestens zwei Modelle
+LONG_THRESHOLD_1H = 4  # Long im 1h braucht mehr (Long schlug im fallenden Markt zu früh zu)
 MIN_MODELS = 2
 
 
@@ -616,8 +617,19 @@ def _starts(s: pd.Series, gap: int) -> pd.Series:
     return (b & ~b.shift(1, fill_value=False).rolling(gap, min_periods=1).max().astype(bool)).astype(float)
 
 
+def long_confirm(d: pd.DataFrame, look: int = 24, min_age: int = 3, ema: int = 12) -> pd.Series:
+    """Kurs-Bestätigung für Long: kein neues 24-Std.-Tief in den letzten `min_age` Stunden UND Schlusskurs über
+    der 12-Std.-EMA. Verhindert Longs ins fallende Messer – der Kurs muss erst aufhören zu fallen."""
+    low = d["low"] if "low" in d else d["close"]
+    new_low = low <= low.rolling(look, min_periods=1).min()
+    age = new_low.groupby(new_low.cumsum()).cumcount()          # Stunden seit dem letzten neuen Tief
+    above = d["close"] > d["close"].ewm(span=ema, adjust=False).mean()
+    return (age >= min_age) & above
+
+
 def konsens_score(series: dict[str, pd.DataFrame], liq_green: bool = False,
-                  threshold: float = THRESHOLD) -> pd.DataFrame:
+                  threshold: float = THRESHOLD, long_threshold: float | None = None,
+                  confirm_long: bool = False) -> pd.DataFrame:
     """Punkte-Konsens: jedes Modell gibt +Gewicht (Long aktiv), −Gewicht (Short aktiv) oder 0.
     Ein Signal bleibt `hold` Stunden aktiv. Grün: Summe ≥ +threshold UND mind. MIN_MODELS Modelle long;
     rot spiegelbildlich."""
@@ -651,7 +663,12 @@ def konsens_score(series: dict[str, pd.DataFrame], liq_green: bool = False,
         out["score"] += out[f"p_{k}"]
         out["n_long"] += (out[f"p_{k}"] > 0).astype(int)
         out["n_short"] += (out[f"p_{k}"] < 0).astype(int)
-    out["kons_long"] = (out["score"] >= threshold) & (out["n_long"] >= MIN_MODELS)
+    lt = threshold if long_threshold is None else long_threshold
+    out["kons_long_raw"] = (out["score"] >= threshold) & (out["n_long"] >= MIN_MODELS)
+    out["kons_long"] = (out["score"] >= lt) & (out["n_long"] >= MIN_MODELS)
+    if confirm_long and "close" in out:
+        out["long_ok"] = long_confirm(out)
+        out["kons_long"] &= out["long_ok"]
     out["kons_short"] = (out["score"] <= -threshold) & (out["n_short"] >= MIN_MODELS)
     return out
 

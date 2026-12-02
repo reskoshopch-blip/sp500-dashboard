@@ -213,7 +213,12 @@ def timeframe_tab(tf: str) -> None:
 def konsens_view(ctx: dict, tf: str = "1h") -> None:
     daily = tf == "1d"
     st.subheader("🧭 Konsens")
-    d = ks.konsens_score(ctx.get("series", {}), ctx.get("liq_green", False))
+    filt = False
+    if not daily:
+        filt = st.toggle("Long-Filter: ab +4 Punkten UND Kurs bestätigt (kein neues 24-Std.-Tief seit 3 Std., "
+                         "über 12-Std.-EMA)", value=True, key="ks_long_filter")
+    d = ks.konsens_score(ctx.get("series", {}), ctx.get("liq_green", False),
+                         long_threshold=ks.LONG_THRESHOLD_1H if filt else None, confirm_long=filt)
     if d.empty or "close" not in d:
         st.info("Noch keine Modell-Daten für den Konsens.")
         st.divider()
@@ -228,8 +233,12 @@ def konsens_view(ctx: dict, tf: str = "1h") -> None:
     head = (f"🟢 KONSENS LONG · Punkte {last['score']:+g}" if last["kons_long"] else
             f"🔴 KONSENS SHORT · Punkte {last['score']:+g}" if last["kons_short"] else
             f"⚪ Kein Konsens · Punkte {last['score']:+g}")
+    rule = (f"Long ab +{ks.LONG_THRESHOLD_1H} + Kurs-Bestätigung, Short ab −{ks.THRESHOLD}" if filt
+            else f"ab ±{ks.THRESHOLD}")
+    wait = (" · ⏳ Punkte reichen, aber der Kurs bestätigt noch nicht" if filt and not last["kons_long"]
+            and last["score"] >= ks.LONG_THRESHOLD_1H and last["n_long"] >= ks.MIN_MODELS else "")
     (st.success if last["kons_long"] else st.error if last["kons_short"] else st.info)(
-        f"**{head}** (ab ±{ks.THRESHOLD} und mind. {ks.MIN_MODELS} Modelle einig)  \n" + " · ".join(parts))
+        f"**{head}** ({rule}, mind. {ks.MIN_MODELS} Modelle einig){wait}  \n" + " · ".join(parts))
     if daily:
         st.caption("Punkte: Orderbuch-Tagesratio ±1 (14 Tage aktiv) · Boden-Zone +2 (30 Tage). Grün braucht beide "
                    "(≥ +3, 2 Modelle) – Rot ist im Tag noch nicht möglich, weil es kein getestetes Short-Modell gibt.")
@@ -243,12 +252,17 @@ def konsens_view(ctx: dict, tf: str = "1h") -> None:
     span = st.radio("Zeitraum", opts, index=2 if daily else 1, horizontal=True, key=f"ks_span_k_{tf}")
     days = (365 * int(span[0])) if (daily and span != "Alles") else (int(span.split()[0]) if span != "Alles" else 0)
     view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=days)]
-    plot(konsens_chart(view, theme_mode(), tf), key=f"ks_kons_chart_{tf}")
+    plot(konsens_chart(view, theme_mode(), tf, ks.LONG_THRESHOLD_1H if filt else ks.THRESHOLD),
+         key=f"ks_kons_chart_{tf}")
     rows = []
     gap = 5 if daily else 12
     hz = (7, 30, 90) if daily else (4, 24, 72)
     starts_l, starts_s = _episodes(d["kons_long"], gap), _episodes(d["kons_short"], gap)
-    for col, side, nm in ((starts_l, "Long", "🟢 Konsens Long"), (starts_s, "Short", "🔴 Konsens Short")):
+    sets = [(starts_l, "Long", "🟢 Konsens Long" + (" (mit Filter)" if filt else ""))]
+    if filt:
+        sets.append((_episodes(d["kons_long_raw"], gap), "Long", "Konsens Long ohne Filter (alt, Vergleich)"))
+    sets.append((starts_s, "Short", "🔴 Konsens Short"))
+    for col, side, nm in sets:
         for r in ks.evaluate(col, d["close"], d["high"], d["low"], horizons=hz, side=side):
             rows.append({"Signal": nm, "Richtung": side, **r})
     ev = pd.DataFrame(rows)
@@ -262,7 +276,7 @@ def konsens_view(ctx: dict, tf: str = "1h") -> None:
     st.divider()
 
 
-def konsens_chart(d: pd.DataFrame, mode: str, tf: str = "1h") -> go.Figure:
+def konsens_chart(d: pd.DataFrame, mode: str, tf: str = "1h", long_line: float = ks.THRESHOLD) -> go.Figure:
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.68, 0.32])
     if "open" in d:
         fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
@@ -288,7 +302,7 @@ def konsens_chart(d: pd.DataFrame, mode: str, tf: str = "1h") -> go.Figure:
                                  marker_color=colors.get(k, "#8a8a8a")), row=2, col=1)
     fig.add_trace(go.Scatter(x=d.index, y=d["score"], name="Summe",
                              line=dict(color="#ffffff" if mode == "dark" else "#333333", width=1.2)), row=2, col=1)
-    for y in (ks.THRESHOLD, -ks.THRESHOLD):
+    for y in (long_line, -ks.THRESHOLD):
         fig.add_hline(y=y, line=dict(color=GREEN if y > 0 else RED, dash="dash", width=1), row=2, col=1)
     fig.update_yaxes(title_text="Punkte", row=2, col=1)
     fig.update_xaxes(rangeslider_visible=False)

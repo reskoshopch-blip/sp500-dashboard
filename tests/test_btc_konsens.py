@@ -416,3 +416,22 @@ def test_bodentop_top_counts_minus_one():
     assert not d.loc["2026-11-21 05:00", "sig_short"] and d.loc["2026-11-22 05:00", "sig_short"]
     k = ks.konsens_score({"bodentop_1h": d, "liqheat_1h": px.assign(sig_long=False, sig_short=False)})
     assert k["score"].iloc[-1] == -1
+
+
+def test_long_filter_waits_for_price_confirmation():
+    import numpy as np
+    import pandas as pd
+    from src.crypto import konsens as ks
+    idx = pd.date_range("2026-01-01", periods=60, freq="h", tz="UTC")
+    c = np.r_[np.linspace(100, 80, 30), np.linspace(80, 90, 30)]          # fällt, dann Erholung
+    base = pd.DataFrame({"open": c, "high": c + 0.2, "low": c - 0.2, "close": c}, index=idx)
+    a = base.assign(sig_long=True, sig_short=False)                          # Dauer-Long (+2)
+    b = base.assign(sig_long=True, sig_short=False)
+    raw = ks.konsens_score({"bodentop_1h": a, "cvd_div_1h": b})
+    f = ks.konsens_score({"bodentop_1h": a, "cvd_div_1h": b}, long_threshold=4, confirm_long=True)
+    assert raw["kons_long"].iloc[5]                      # ohne Filter: Long mitten im Fall
+    assert not f["kons_long"].iloc[:30].any()            # mit Filter: nicht während neuer Tiefs
+    assert f["kons_long"].iloc[40:].all()                # nach der Wende schon
+    k = ks.konsens_score({"bodentop_1h": a, "liqheat_1h": base.assign(sig_long=True, sig_short=False)},
+                         long_threshold=4, confirm_long=True)
+    assert not k["kons_long"].any()                      # +3 reicht mit Filter nicht mehr
