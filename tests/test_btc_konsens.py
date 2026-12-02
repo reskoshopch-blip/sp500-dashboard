@@ -474,3 +474,17 @@ def test_safe_trades():
     d = ks.safe_trades(pd.DataFrame({"vd_whale": w}, index=idx), px)
     assert d["safe_long_a"].iloc[500] and not d["safe_long_b"].iloc[500]
     assert d["safe_short_b"].iloc[700] and not d["safe_short_a"].any()
+
+
+def test_safe_short_c_overlong():
+    import numpy as np
+    import pandas as pd
+    from src.crypto import konsens as ks
+    n = 900
+    idx = pd.date_range("2026-01-01", periods=n, freq="h", tz="UTC")
+    c = np.full(n, 100.0)
+    c[800:] = 102.5                                   # +2,5 %
+    px = pd.DataFrame({"open": c, "high": c, "low": c, "close": c}, index=idx)
+    liq = pd.DataFrame({"size_delta": np.r_[np.random.default_rng(1).normal(0, 1, 799), np.full(101, 9.0)]}, index=idx)
+    d = ks.safe_trades(pd.DataFrame({"vd_whale": 1e6}, index=idx), px, liq)   # Wale kaufen mit
+    assert d["safe_short_c"].iloc[800] and not d["safe_short_a"].any() and not d["safe_short_b"].any()

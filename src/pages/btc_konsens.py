@@ -216,7 +216,7 @@ def safe_tab() -> None:
         st.caption(f"Stand {cut.tz_convert('Europe/Zurich'):%d.%m.%Y %H:%M} (Zürich) – alles danach ist "
                    + ("grau dargestellt." if show_future else "verdeckt."))
     last = d.iloc[-1]
-    cols = st.columns(len(ks.SAFE))
+    cols = list(st.columns(2)) + list(st.columns(3))          # Reihe 1: Long A/B · Reihe 2: Short A/B/C
     for c, (key, side, name, rule, test, hold) in zip(cols, ks.SAFE):
         on = bool(d[key].tail(hold // 2).any())
         when = d.index[d[key]].max() if d[key].any() else None
@@ -277,7 +277,7 @@ def safe_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -
                                      increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"), row=1, col=1)
         fig.add_vline(x=d.index[-1], line=dict(color="#fab219", width=2, dash="dash"))
     style = {"safe_long_a": (GREEN, 0.6), "safe_long_b": (GREEN, 0.3),
-             "safe_short_a": (RED, 0.6), "safe_short_b": (RED, 0.3)}
+             "safe_short_a": (RED, 0.6), "safe_short_b": (RED, 0.38), "safe_short_c": ("#ff8a65", 0.35)}
     shapes = []
     for key, side, name, *_ in ks.SAFE:                  # Balken im Hintergrund: kräftig = A, hell = B
         col, op = style[key]
@@ -291,7 +291,7 @@ def safe_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -
                          marker_color=np.where(d["whale24"] > 0, GREEN, RED)), row=2, col=1)
     fig.update_yaxes(title_text="Wale", row=2, col=1)
     fig.update_xaxes(rangeslider_visible=False)
-    base_layout(fig, mode, "BTC 1h – Safe Trades: grün = Long, rot = Short (kräftig = A, hell = B)", height=640)
+    base_layout(fig, mode, "BTC 1h – Safe Trades: grün = Long, rot = Short (kräftig = A, hell = B, orange = Short C)", height=640)
     fig.update_layout(bargap=0, shapes=list(fig.layout.shapes) + shapes)
     return fig
 

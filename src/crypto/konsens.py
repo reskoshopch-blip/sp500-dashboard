@@ -266,6 +266,12 @@ SAFE = [
      "Kurs in 24 Std. ≥ 3 % gestiegen UND Wal-CVD 24 Std. netto verkauft",
      "100 Std. · 1 Tag danach 66 % tiefer, Ø −0,8 % · 3 Tage 79 % tiefer, Ø −1,8 % · am 1. Tag Ø +2,2 % dafür / "
      "−1,3 % dagegen.", 72),
+    ("safe_short_c", "Short", "🔴 Short C · Kurs +2 % + überlongt",
+     "Kurs in 24 Std. ≥ 2 % gestiegen UND Liquidation-Level-Delta > 95. Perzentil (30 Tage) – egal was die Wale tun "
+     "(an vielen Hochs kaufen sie sogar mit)",
+     "593 Std. · 1 Tag danach 62 % tiefer, Ø −0,65 % (normal 50 % / −0,04 %) · am 1. Tag Ø +2,4 % dafür / −1,8 % "
+     "dagegen · nach 3 Tagen kein Vorteil mehr (52 %) → kurzer Short für Stunden bis 1 Tag. Mit +3 % statt +2 %: "
+     "gleich (61 %). Zum Vergleich: Kurs +2 % und Wale KAUFEN = kein Vorteil (52 %).", 24),
 ]
 
 
@@ -284,6 +290,7 @@ def safe_trades(cvd: pd.DataFrame, px: pd.DataFrame, liq: pd.DataFrame | None = 
     d["safe_long_b"] = (d["ret24"] <= -0.02) & (d["whale24"] > 0) & ~d["safe_long_a"]
     d["safe_short_a"] = (d["ret24"] >= 0.02) & (d["whale24"] < 0) & (d["p_liq"] > 95)
     d["safe_short_b"] = (d["ret24"] >= 0.03) & (d["whale24"] < 0) & ~d["safe_short_a"]
+    d["safe_short_c"] = (d["ret24"] >= 0.02) & (d["p_liq"] > 95) & ~d["safe_short_a"] & ~d["safe_short_b"]
     return d
 
 
