@@ -551,3 +551,13 @@ def test_first_num_partial_match():
     from src.crypto import konsens as ks
     d = pd.DataFrame({"usdtPremium": [1.0], "usdcPremium": [2.5]})
     assert ks._first_num(d, ("usdc", "premium")).iloc[0] == 2.5
+
+
+def test_replay_end_is_blocked_for_cache():
+    import pandas as pd
+    import src.pages.btc_konsens as P
+    a = P._rp_end(pd.Timestamp("2026-08-03 05:00", tz="UTC"))
+    b = P._rp_end(pd.Timestamp("2026-08-05 17:00", tz="UTC"))
+    assert a == b                                            # gleicher Block → gleicher Cache
+    assert a >= pd.Timestamp("2026-08-05 17:00", tz="UTC").timestamp() + 72 * 3600
+    assert P._rp_end(pd.Timestamp.now(tz="UTC")) <= pd.Timestamp.now(tz="UTC").timestamp()

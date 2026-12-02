@@ -79,13 +79,36 @@ def _inputs(tf: str, bars: int, bucket: int):
     return _guard(ks.hyblock_inputs, tf, bars)
 
 
-@st.cache_data(ttl=3600, max_entries=20, show_spinner=False)
+def _vbars(fig: go.Figure, times, color: str, op: float = 0.45, half: pd.Timedelta = pd.Timedelta(minutes=30),
+           ends=None) -> None:
+    """Senkrechte Balken über alle Panels – als eine Liste gesetzt (add_vrect je Balken ist sehr langsam)."""
+    times = list(times)
+    if not times:
+        return
+    ends = list(ends) if ends is not None else times
+    new = [dict(type="rect", xref="x", yref="paper", x0=a - half, x1=b + half, y0=0, y1=1, fillcolor=color,
+                opacity=op, line_width=0, layer="below") for a, b in zip(times, ends)]
+    fig.update_layout(shapes=list(fig.layout.shapes) + new)
+
+
+def _rp_end(cut: pd.Timestamp, future_h: int = 72, block_days: int = 10) -> int:
+    """Replay: Ende des Datenfensters auf feste 10-Tage-Blöcke runden. Solange man innerhalb eines Blocks vor- und
+    zurückspringt, bleibt der Cache-Schlüssel gleich → keine neuen Abrufe, nur lokal abschneiden (flüssig).
+    Das Fenster reicht immer mindestens `future_h` Stunden über den Zeitpunkt hinaus (für «was danach passierte»)."""
+    block = block_days * 86400
+    need = int(cut.timestamp()) + future_h * 3600
+    end = -(-need // block) * block                     # aufrunden auf Blockgrenze
+    now_h = int(time.time()) // 3600 * 3600             # nie in die Zukunft; stündlich neu
+    return min(end, now_h)
+
+
+@st.cache_data(ttl=6 * 3600, max_entries=60, show_spinner=False)
 def _klines_end(tf: str, days: int, end_ms: int):
     from src.crypto.btc_signal import fetch_klines
     return _guard(fetch_klines, "BTCUSDT", days, None, end_ms, tf)
 
 
-@st.cache_data(ttl=3600, max_entries=20, show_spinner=False)
+@st.cache_data(ttl=6 * 3600, max_entries=60, show_spinner=False)
 def _inputs_end(tf: str, bars: int, end_s: int):
     return _guard(ks.hyblock_inputs, tf, bars, None, end_s)
 
@@ -95,7 +118,7 @@ def _ob(tf: str, bars: int, bucket: int):
     return _guard(ks.orderbook_inputs, tf, bars)
 
 
-@st.cache_data(ttl=3600, max_entries=20, show_spinner=False)
+@st.cache_data(ttl=6 * 3600, max_entries=60, show_spinner=False)
 def _ob_end(tf: str, bars: int, end_s: int):
     return _guard(ks.orderbook_inputs, tf, bars, None, end_s)
 
@@ -105,7 +128,7 @@ def _cvd(tf: str, bars: int, bucket: int):
     return _guard(_cvd_raw, tf, bars, None)
 
 
-@st.cache_data(ttl=3600, max_entries=20, show_spinner=False)
+@st.cache_data(ttl=6 * 3600, max_entries=60, show_spinner=False)
 def _cvd_end(tf: str, bars: int, end_s: int):
     return _guard(_cvd_raw, tf, bars, end_s)
 
@@ -130,7 +153,7 @@ def _liq(tf: str, bars: int, bucket: int):
     return _guard(_liq_raw, tf, bars, None)
 
 
-@st.cache_data(ttl=3600, max_entries=20, show_spinner=False)
+@st.cache_data(ttl=6 * 3600, max_entries=60, show_spinner=False)
 def _liq_end(tf: str, bars: int, end_s: int):
     return _guard(_liq_raw, tf, bars, end_s)
 
@@ -189,7 +212,7 @@ def safe_tab() -> None:
     with st.spinner("Lade Kurse, Wal-CVD und Liquidation-Levels …"):
         px, e1 = _hourly_px(replay, cut)
         if replay:
-            end_s = min(int(cut.timestamp()) + 72 * 3600, int(time.time()))
+            end_s = _rp_end(cut)
             res, e2 = _cvd_end("1h", 1500, end_s)
             lq, e3 = _liq_end("1h", 1500, end_s)
         else:
@@ -484,7 +507,7 @@ def kapitulation_view(m: ks.Model, ctx: dict) -> int | None:
     with st.spinner("Lade Open Interest, Volume-Delta und Liquidationen …"):
         if replay:
             fut_h = 72
-            end_s = min(int(cut.timestamp()) + fut_h * 3600, int(time.time()))
+            end_s = _rp_end(cut, fut_h)
             kl, e1 = _klines_end("1h", 100, end_s * 1000)
             inp, e2 = _inputs_end("1h", 1500, end_s)
         else:
@@ -570,7 +593,7 @@ def orderbuch_view(m: ks.Model, ctx: dict) -> int | None:
     bucket = int(time.time() // 300)
     with st.spinner("Lade Orderbuch-Ratio, Bot-Tracker und Slippage …"):
         if replay:
-            end_s = min(int(cut.timestamp()) + 72 * 3600, int(time.time()))
+            end_s = _rp_end(cut)
             kl, e1 = _klines_end("1h", 100, end_s * 1000)
             ob, e2 = _ob_end("1h", 1500, end_s)
         else:
@@ -639,7 +662,7 @@ def cvd_view(m: ks.Model, ctx: dict) -> int | None:
     bucket = int(time.time() // 300)
     with st.spinner("Lade CVD je Ordergrösse …"):
         if replay:
-            end_s = min(int(cut.timestamp()) + 72 * 3600, int(time.time()))
+            end_s = _rp_end(cut)
             kl, e1 = _klines_end("1h", 100, end_s * 1000)
             res, e2 = _cvd_end("1h", 1500, end_s)
         else:
@@ -720,9 +743,7 @@ def cvd_chart(d: pd.DataFrame, mode: str, cl: str, cs: str, future: pd.DataFrame
     fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
                                  name="BTCUSDT", increasing_line_color=GREEN, decreasing_line_color=RED), row=1, col=1)
     for col, color in ((cl, GREEN), (cs, RED)):
-        for t in d.index[_episodes(d[col])]:
-            fig.add_vrect(x0=t - pd.Timedelta(minutes=30), x1=t + pd.Timedelta(minutes=30), fillcolor=color,
-                          opacity=0.45, line_width=0, row="all", col=1)
+        _vbars(fig, d.index[_episodes(d[col])], color)
     r = 2
     panels = ([("acvd_retail", "Anchored CVD Daily 0–10k (Kleine)")] if has_r else []) + \
              [("acvd_whale", "Anchored CVD Daily 100k–10M (Wale)"), ("whale24", "Wal-CVD 24 h")]
@@ -775,7 +796,7 @@ def liqlevel_view(m: ks.Model, ctx: dict) -> int | None:
     bucket = int(time.time() // 300)
     with st.spinner("Lade Liquidation-Levels …"):
         if replay:
-            end_s = min(int(cut.timestamp()) + 72 * 3600, int(time.time()))
+            end_s = _rp_end(cut)
             kl, e1 = _klines_end("1h", 100, end_s * 1000)
             res, e2 = _liq_end("1h", 1500, end_s)
         else:
@@ -875,7 +896,7 @@ def umr_view(m: ks.Model, ctx: dict) -> int | None:
     bucket = int(time.time() // 300)
     with st.spinner("Lade Kerzen …"):
         if replay:
-            end_s = min(int(cut.timestamp()) + 72 * 3600, int(time.time()))
+            end_s = _rp_end(cut)
             kl, e1 = _klines_end("1h", 100, end_s * 1000)
         else:
             kl, e1 = _klines("1h", 100, bucket)
@@ -957,7 +978,7 @@ def cvdrsi_view(m: ks.Model, ctx: dict) -> int | None:
     bucket = int(time.time() // 300)
     with st.spinner("Lade CVD je Ordergrösse …"):
         if replay:
-            end_s = min(int(cut.timestamp()) + 72 * 3600, int(time.time()))
+            end_s = _rp_end(cut)
             kl, e1 = _klines_end("1h", 100, end_s * 1000)
             res, e2 = _cvd_end("1h", 1500, end_s)
         else:
@@ -1021,7 +1042,7 @@ def cvdrsi_view(m: ks.Model, ctx: dict) -> int | None:
 def _hourly_px(replay: bool, cut, days: int = 100) -> tuple[pd.DataFrame | None, str | None]:
     bucket = int(time.time() // 300)
     if replay:
-        end_s = min(int(cut.timestamp()) + 72 * 3600, int(time.time()))
+        end_s = _rp_end(cut)
         kl, e = _klines_end("1h", days, end_s * 1000)
     else:
         kl, e = _klines("1h", days, bucket)
@@ -1150,7 +1171,7 @@ def flush_view(m: ks.Model, ctx: dict) -> int | None:
     with st.spinner("Lade Liquidationen und Market Orders …"):
         px, e1 = _hourly_px(replay, cut)
         if replay:
-            inp, e2 = _inputs_end("1h", 1500, min(int(cut.timestamp()) + 72 * 3600, int(time.time())))
+            inp, e2 = _inputs_end("1h", 1500, _rp_end(cut))
         else:
             inp, e2 = _inputs("1h", 1500, int(time.time() // 300))
     if e1 or px is None:
@@ -1220,7 +1241,7 @@ def _in4h7(bars: int, bucket: int):
     return _guard(ks.inputs_4h, bars, hb.api_key())
 
 
-@st.cache_data(ttl=3600, max_entries=10, show_spinner=False)
+@st.cache_data(ttl=6 * 3600, max_entries=30, show_spinner=False)
 def _in4h7_end(bars: int, end_s: int):
     return _guard(ks.inputs_4h, bars, hb.api_key(), end_s)
 
@@ -1235,7 +1256,7 @@ def view_4h(m: ks.Model, ctx: dict) -> int | None:
     replay, cut, show_future = ctx["replay"], ctx["cut"], ctx["future"]
     with st.spinner("Lade 4h-Kerzen und Hyblock-Daten …"):
         if replay:
-            end_s = min(int(cut.timestamp()) + 7 * 86400, int(time.time()))
+            end_s = _rp_end(cut, 7 * 24, block_days=21)
             kl, e1 = _klines_end("4h", 300, end_s * 1000)
             inp, e2 = _in4h7_end(1500, end_s)
         else:
@@ -1606,9 +1627,9 @@ def boden_chart(d: pd.DataFrame, mode: str) -> go.Figure:
         if col not in d:
             continue
         from src.crypto.boden_top import episodes            # wie auf «BTC Boden & Top»: Lücken ≤ 10 Tage = eine Zone
-        for a, b in episodes(d, col):
-            fig.add_vrect(x0=a - pd.Timedelta(hours=12), x1=b + pd.Timedelta(hours=12),
-                          fillcolor=c, opacity=op, line_width=0, layer="below", row="all", col=1)
+        eps = list(episodes(d, col))
+        _vbars(fig, [a for a, _ in eps], c, op, pd.Timedelta(hours=12), [b for _, b in eps])
+        for a, b in eps:
             if col == "sig_long":                       # Kurs am ersten Tag der Zone
                 px0 = d.loc[a, "close"]
                 fig.add_annotation(x=a, y=np.log10(d.loc[a:b, "high"].max() if "high" in d else d.loc[a:b, "close"].max()),
@@ -1672,9 +1693,7 @@ def ob_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -> 
     fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
                                  name="BTCUSDT", increasing_line_color=GREEN, decreasing_line_color=RED), row=1, col=1)
     for col, color in (("sig_long", GREEN), ("sig_short", RED)):
-        for t in d.index[_episodes(d[col])]:
-            fig.add_vrect(x0=t - pd.Timedelta(minutes=30), x1=t + pd.Timedelta(minutes=30), fillcolor=color,
-                          opacity=0.45, line_width=0, row="all", col=1)
+        _vbars(fig, d.index[_episodes(d[col])], color)
     fig.add_trace(go.Bar(x=d.index, y=d["ba_ratio"], name="Bid/Ask-Ratio Spot 0–2 %",
                          marker_color=["#8fa3d6" if v >= 0 else RED for v in d["ba_ratio"].fillna(0)]), row=2, col=1)
     for y in (0.4, -0.4):
@@ -1740,9 +1759,7 @@ def chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -> go.
     fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
                                  name="BTCUSDT", increasing_line_color=GREEN, decreasing_line_color=RED), row=1, col=1)
     s = d[d["sig_long"]]
-    for t in s.index:      # grüner Balken über alle Panels, eine Kerze breit
-        fig.add_vrect(x0=t - pd.Timedelta(minutes=30), x1=t + pd.Timedelta(minutes=30), fillcolor=GREEN,
-                      opacity=0.45, line_width=0, row="all", col=1)
+    _vbars(fig, s.index, GREEN)          # grüner Balken über alle Panels, eine Kerze breit
     if len(s):
         fig.add_trace(go.Scatter(x=[s.index[0]], y=[s["close"].iloc[0]], mode="markers", name="Kapitulations-Boden",
                                  marker=dict(symbol="square", size=10, color=GREEN), visible="legendonly"),
