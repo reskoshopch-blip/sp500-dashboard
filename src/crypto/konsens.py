@@ -74,13 +74,12 @@ MODELS: list[Model] = [
           "Noch kein 2-Jahres-Test: Hyblock kann den Indikator nicht berechnen und lange Binance-Kerzen sind von hier aus "
           "nicht abrufbar. Test-Tabelle unten mit den geladenen ~100 Tagen. Früherer Test auf der alten Seite: als "
           "Einstieg zusammen mit einem Liquiditäts-Sweep Long +0,27 R, Short mit Trendfilter +0,41 R je Trade (2R-Ziel)."),
-    Model("cvdrsi_1h", "1h", "CVD-RSI-Divergenz Kleine vs. Wale (nur Short)", "Short",
-          "RSI(14) des kumulierten Volume Delta (Binance Perp): Kleine 0–10k > 70 UND Wale 100k–10M < 30 = die Kleinen "
-          "kaufen, die Wale verkaufen → Short. Pro Phase ein Signal (12 Std. Pause).",
-          "ZÄHLT NICHT IM KONSENS. Geprüft am 02.12.2026: Mit dem Volume Delta der Hyblock-API lässt sich dein "
-          "Hyblock-Indikator «Cumulative CVD RSI 14» nicht nachrechnen (zwei Vergleichszeitpunkte, alle üblichen RSI-/"
-          "CVD-Varianten, Abweichung > 40 RSI-Punkte). Hyblock rechnet diesen CVD intern anders; einen eigenen "
-          "CVD-Endpunkt gibt es in der API nicht. Nur zum Anschauen."),
+    Model("cvdrsi_1h", "1h", "CVD-RSI Kleine vs. Wale", "Beide",
+          "RSI(14) des kumulierten Volume Delta (Binance Perp). 🟢 Long: Kleine 0–10k > 70 UND Wale 100k–10M < 30. "
+          "🔴 Short: Kleine < 30 UND Wale > 70 (so an den Hochs auf deinem Chart). Pro Phase ein Signal (12 Std. Pause).",
+          "Eigene Berechnung aus dem Hyblock-Volume-Delta – nicht identisch mit Hyblocks «Cumulative CVD RSI» (dessen "
+          "Formel ist nicht offen). Noch kein Langzeit-Test (Hyblocks Backtest kann den RSI nicht auf den kumulierten "
+          "CVD legen) → zählt nur 1 Punkt. Test-Tabelle unten mit den geladenen ~2 Monaten."),
     Model("orderbuch_1d", "1d", "Orderbuch Tages-Ratio (Spot 0–10 %)", "Beide",
           "Bid/Ask-Ratio Binance Spot (0–10 % Tiefe), Tageskerze. Dein Filter: > +0,6 = starkes Long, < −0,45 = starkes "
           "Short. Gezählt wird ab > +0,4 (Long) bzw. < −0,2 (Short) – nur dort gibt es genug Fälle für einen Test.",
@@ -313,7 +312,7 @@ def cvd_divergenz(df: pd.DataFrame, close: pd.Series, low: pd.Series, high: pd.S
     C Wale gegen Kleine: Wale kaufen, Kleine verkaufen (24 h) → Long; umgekehrt Short (ohne Kursbedingung kein Vorteil).
     D CVD-RSI-Divergenz: RSI(14) des kumulierten CVD (alle Grössen) – Spot > 70 & Gesamt (Spot+Perp) < 30 → Short;
       Spot < 30 & Gesamt > 70 → Long.
-    E CVD-RSI nach Ordergrösse: Kleine (0–10k) > 70 & Wale (100k–10M) < 30 → Short; umgekehrt Long."""
+    E CVD-RSI nach Ordergrösse: Kleine (0–10k) > 70 & Wale (100k–10M) < 30 → Long; Kleine < 30 & Wale > 70 → Short."""
     d = df.copy()
     w = d["vd_whale"] if "vd_whale" in d else d["vd_all"]
     d["whale24"] = w.rolling(win, min_periods=win).sum()
@@ -343,8 +342,9 @@ def cvd_divergenz(df: pd.DataFrame, close: pd.Series, low: pd.Series, high: pd.S
     if "vd_retail" in d and "vd_whale" in d:   # E: CVD-RSI nach Ordergrösse – Kleine 0–10k vs. Wale 100k–10M
         d["rsi_retail"] = hb.rsi(d["vd_retail"].fillna(0).cumsum(), rsi_len)
         d["rsi_whale"] = hb.rsi(d["vd_whale"].fillna(0).cumsum(), rsi_len)
-        d["re_short"] = (d["rsi_retail"] > rsi_hi) & (d["rsi_whale"] < rsi_lo)   # Kleine kaufen, Wale verkaufen
-        d["re_long"] = (d["rsi_retail"] < rsi_lo) & (d["rsi_whale"] > rsi_hi)    # Kleine verkaufen, Wale kaufen
+        # Auf Jonas' Chart: an Hochs ist der RSI der Kleinen tief und der Wale hoch → Short; umgekehrt Long
+        d["re_long"] = (d["rsi_retail"] > rsi_hi) & (d["rsi_whale"] < rsi_lo)
+        d["re_short"] = (d["rsi_retail"] < rsi_lo) & (d["rsi_whale"] > rsi_hi)
     return d
 
 
@@ -448,7 +448,7 @@ WEIGHTS: dict[str, tuple[float, float, int]] = {
     "cvd_div_1h": (2, 2, 24),         # stärkstes Modell, 1–3 Tage
     "liqlevels_1h": (1, 1, 24),
     "umr_1h": (1, 1, 12),
-    "cvdrsi_1h": (0, 0, 12),          # zählt NICHT: weicht vom Hyblock-Indikator ab (geprüft 02.12.2026)
+    "cvdrsi_1h": (1, 1, 12),          # eigene Berechnung, noch ohne Langzeit-Test → 1 Punkt
     # Tag (Haltedauer in Tagen)
     "orderbuch_1d": (1, 1, 14),       # Bid/Ask-Ratio > +0,4 / < −0,2, Vorteil über Wochen
     "boden_1d": (2, 0, 30),           # Boden-Zone, stärkster Tages-Befund          # nur Short, noch ohne Langzeit-Test → 1 Punkt             # Regime-Wechsel; noch ohne Langzeit-Test → 1 Punkt       # Rot (Grün nur wenn eingeschaltet); hält lange an → nur 1 Punkt
