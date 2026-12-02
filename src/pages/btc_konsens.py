@@ -204,7 +204,11 @@ def safe_tab() -> None:
     liq = lq[0] if (lq is not None and not e3) else None
     if liq is None:
         st.caption("⚠️ Liquidation-Levels nicht abrufbar – Short A kann nicht anschlagen.")
-    full = ks.safe_trades(res[0], px[["open", "high", "low", "close"]], liq)
+    bp = get_settings().data_dir / "geo" / "btc_boden_top.parquet"
+    bt = _boden_table(bp.stat().st_mtime) if bp.exists() else None
+    if bt is None:
+        st.caption("⚠️ Boden-&-Top-Tabelle fehlt (auf dem PC `btc_boden.bat` laufen lassen).")
+    full = ks.safe_trades(res[0], px[["open", "high", "low", "close"]], liq, bt)
     if full.empty:
         st.warning("Kurse und Hyblock-Daten passen zeitlich nicht zusammen.")
         return
@@ -216,7 +220,8 @@ def safe_tab() -> None:
         st.caption(f"Stand {cut.tz_convert('Europe/Zurich'):%d.%m.%Y %H:%M} (Zürich) – alles danach ist "
                    + ("grau dargestellt." if show_future else "verdeckt."))
     last = d.iloc[-1]
-    cols = list(st.columns(2)) + list(st.columns(3))          # Reihe 1: Long A/B · Reihe 2: Short A/B/C
+    n_long = sum(1 for x in ks.SAFE if x[1] == "Long")
+    cols = list(st.columns(n_long)) + list(st.columns(len(ks.SAFE) - n_long))   # Reihe 1: Long · Reihe 2: Short
     for c, (key, side, name, rule, test, hold) in zip(cols, ks.SAFE):
         on = bool(d[key].tail(hold // 2).any())
         when = d.index[d[key]].max() if d[key].any() else None
@@ -226,6 +231,10 @@ def safe_tab() -> None:
         else:
             c.info("–")
         c.caption((f"Zuletzt {when.tz_convert('Europe/Zurich'):%d.%m. %H:%M}" if when is not None else "Noch nie im Zeitraum"))
+    if pd.notna(last.get("boden_score")):
+        st.caption(f"Boden & Top (Vortag): Boden-Score {last['boden_score']:.0f}/5 · Top-Hitze {last['top_hitze']:.0f}/5"
+                   + (" → Boden-Zone aktiv: Long-Signale bekommen jetzt einen ⭐" if last["safe_boden"] else
+                      " → Top-Zone aktiv: Short-Signale bekommen jetzt einen ⭐" if last["safe_top"] else ""))
     st.caption(f"Jetzt: Kurs 24 h {last['ret24']:+.1%} · Wal-CVD 24 h {last['whale24'] / 1e6:+.1f} Mio. · "
                f"Liq-Level-Perzentil {last['p_liq']:.0f}" if pd.notna(last["p_liq"]) else
                f"Jetzt: Kurs 24 h {last['ret24']:+.1%} · Wal-CVD 24 h {last['whale24'] / 1e6:+.1f} Mio.")
@@ -244,8 +253,14 @@ def safe_tab() -> None:
             i = src.index.get_loc(t)
             p0 = src["close"].iloc[i]
             nxt = src.iloc[i + 1:i + 25]
+            zone = ""
+            if key not in ("safe_boden", "safe_top"):
+                if side == "Long" and bool(src["safe_boden"].iloc[i]):
+                    zone = "⭐ in Boden-Zone"
+                elif side == "Short" and bool(src["safe_top"].iloc[i]):
+                    zone = "⭐ in Top-Zone"
             r = {"Zeit (Zürich)": t.tz_convert("Europe/Zurich").strftime("%d.%m.%Y %H:%M"), "Signal": name,
-                 "Kurs": round(p0)}
+                 "Boden/Top": zone, "Kurs": round(p0)}
             for h in (24, 72):
                 r[f"nach {h // 24} T."] = (src["close"].iloc[i + h] / p0 - 1) * sgn if i + h < len(src) else np.nan
             if len(nxt):
@@ -279,7 +294,16 @@ def safe_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -
     style = {"safe_long_a": (GREEN, 0.6), "safe_long_b": (GREEN, 0.3),
              "safe_short_a": (RED, 0.6), "safe_short_b": (RED, 0.38), "safe_short_c": ("#ff8a65", 0.35)}
     shapes = []
+    for key, col in (("safe_boden", "#26d9b0"), ("safe_top", "#8e24aa")):     # Zonen als breite, blasse Flächen
+        if key in d and d[key].any():
+            shapes += [dict(sh, fillcolor=col, opacity=0.12) for sh in
+                       _state_shapes(d.index, d[key].astype(int), pd.Timedelta(minutes=30), 0.12)]
     for key, side, name, *_ in ks.SAFE:                  # Balken im Hintergrund: kräftig = A, hell = B
+        if key in ("safe_boden", "safe_top"):
+            fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name=name, marker=dict(
+                symbol="square", size=11, color="#26d9b0" if key == "safe_boden" else "#8e24aa", opacity=0.4)),
+                row=1, col=1)
+            continue
         col, op = style[key]
         for t in d.index[_episodes(d[key], 12)]:
             shapes.append(dict(type="rect", xref="x", yref="paper", x0=t - pd.Timedelta(minutes=40),
@@ -291,7 +315,7 @@ def safe_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -
                          marker_color=np.where(d["whale24"] > 0, GREEN, RED)), row=2, col=1)
     fig.update_yaxes(title_text="Wale", row=2, col=1)
     fig.update_xaxes(rangeslider_visible=False)
-    base_layout(fig, mode, "BTC 1h – Safe Trades: grün = Long, rot = Short (kräftig = A, hell = B, orange = Short C)", height=640)
+    base_layout(fig, mode, "BTC 1h – Safe Trades: grün = Long, rot = Short (kräftig = A, hell = B, orange = C) · Flächen = Boden-/Top-Zone", height=640)
     fig.update_layout(bargap=0, shapes=list(fig.layout.shapes) + shapes)
     return fig
 

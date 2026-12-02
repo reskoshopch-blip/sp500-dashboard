@@ -488,3 +488,21 @@ def test_safe_short_c_overlong():
     liq = pd.DataFrame({"size_delta": np.r_[np.random.default_rng(1).normal(0, 1, 799), np.full(101, 9.0)]}, index=idx)
     d = ks.safe_trades(pd.DataFrame({"vd_whale": 1e6}, index=idx), px, liq)   # Wale kaufen mit
     assert d["safe_short_c"].iloc[800] and not d["safe_short_a"].any() and not d["safe_short_b"].any()
+
+
+def test_safe_trades_boden_top_zones():
+    import numpy as np
+    import pandas as pd
+    from src.crypto import konsens as ks
+    n = 900
+    idx = pd.date_range("2026-01-01", periods=n, freq="h", tz="UTC")
+    c = np.full(n, 100.0)
+    px = pd.DataFrame({"open": c, "high": c, "low": c, "close": c}, index=idx)
+    days = pd.date_range("2025-12-01", periods=70, freq="D", tz="UTC")
+    bt = pd.DataFrame({"boden_score": 1, "top_hitze": 1, "close": 1.0}, index=days)
+    bt.loc["2026-01-10", "boden_score"] = 5
+    bt.loc["2026-01-20", "top_hitze"] = 5
+    d = ks.safe_trades(pd.DataFrame({"vd_whale": 1.0}, index=idx), px, None, bt)
+    assert d.loc["2026-01-11 03:00", "safe_boden"] and not d.loc["2026-01-10 03:00", "safe_boden"]
+    assert d.loc["2026-01-21 03:00", "safe_top"]
+    assert len(ks.SAFE) == 7

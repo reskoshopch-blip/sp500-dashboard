@@ -257,6 +257,11 @@ SAFE = [
      "Kurs in 24 Std. ≥ 2 % gefallen UND Wal-CVD 24 Std. netto gekauft (= Modell 3)",
      "69 Std. · 1 Tag danach 81 % höher, Ø +1,6 % · 3 Tage 67 %, Ø +1,2 % · am 1. Tag Ø +3,2 % dafür / −1,9 % "
      "dagegen.", 24),
+    ("safe_boden", "Long", "🟢 Boden · Boden-Score ≥ 4",
+     "Tageswert von «BTC Boden & Top» (Vortag): Boden-Score ≥ 4 – Angst, Funding, Wal-Positionen, Spot-CVD. "
+     "Langfristige Zone, kein Einstiegszeitpunkt: zusammen mit Long A/B ist es die stärkste Kombination (⭐).",
+     "Seit 2018 (Tage): 295 Tage · 7 Tage danach 61 % höher, Ø +2,2 % · 30 Tage 66 % höher, Ø +6,7 % (alle Tage "
+     "53 %, +3,6 %). Wirkt über Wochen.", 2),
     ("safe_short_a", "Short", "🔴 Short A · Kurs +2 % + Wale verkaufen + überlongt",
      "Kurs in 24 Std. ≥ 2 % gestiegen UND Wal-CVD 24 Std. netto verkauft UND Liquidation-Level-Delta > 95. "
      "Perzentil (30 Tage, viele Longs offen)",
@@ -272,10 +277,16 @@ SAFE = [
      "593 Std. · 1 Tag danach 62 % tiefer, Ø −0,65 % (normal 50 % / −0,04 %) · am 1. Tag Ø +2,4 % dafür / −1,8 % "
      "dagegen · nach 3 Tagen kein Vorteil mehr (52 %) → kurzer Short für Stunden bis 1 Tag. Mit +3 % statt +2 %: "
      "gleich (61 %). Zum Vergleich: Kurs +2 % und Wale KAUFEN = kein Vorteil (52 %).", 24),
+    ("safe_top", "Short", "🔴 Top · Top-Hitze ≥ 4",
+     "Tageswert von «BTC Boden & Top» (Vortag): Top-Hitze ≥ 4 – Gier, Top-CVD. Zone, kein Einstieg: zusammen mit "
+     "Short A/B/C markiert (⭐).",
+     "Seit 2018 (Tage): 213 Tage · ACHTUNG: als Short historisch FALSCH – 30 Tage danach 70 % höher, Ø +18 % "
+     "(Momentum). Nur als Warnzone gedacht, nicht als eigener Trade.", 2),
 ]
 
 
-def safe_trades(cvd: pd.DataFrame, px: pd.DataFrame, liq: pd.DataFrame | None = None) -> pd.DataFrame:
+def safe_trades(cvd: pd.DataFrame, px: pd.DataFrame, liq: pd.DataFrame | None = None,
+                bt: pd.DataFrame | None = None) -> pd.DataFrame:
     """cvd: vd_whale (sonst vd_all), px: open/high/low/close, liq: size_delta/count_delta (optional, für Short A)."""
     d = px.join(cvd, how="inner")
     w = d["vd_whale"] if "vd_whale" in d else d["vd_all"]
@@ -291,6 +302,14 @@ def safe_trades(cvd: pd.DataFrame, px: pd.DataFrame, liq: pd.DataFrame | None = 
     d["safe_short_a"] = (d["ret24"] >= 0.02) & (d["whale24"] < 0) & (d["p_liq"] > 95)
     d["safe_short_b"] = (d["ret24"] >= 0.03) & (d["whale24"] < 0) & ~d["safe_short_a"]
     d["safe_short_c"] = (d["ret24"] >= 0.02) & (d["p_liq"] > 95) & ~d["safe_short_a"] & ~d["safe_short_b"]
+    if bt is not None and len(bt):           # Boden & Top (Tageswerte vom Vortag)
+        b = bodentop_hourly(d[["close"]], bt)
+        d["boden_score"], d["top_hitze"] = b["boden_score"], b["top_hitze"]
+        d["safe_boden"] = d["boden_score"].fillna(0) >= 4
+        d["safe_top"] = (d["top_hitze"].fillna(0) >= 4) & ~d["safe_boden"]
+    else:
+        d["boden_score"] = d["top_hitze"] = np.nan
+        d["safe_boden"] = d["safe_top"] = False
     return d
 
 
