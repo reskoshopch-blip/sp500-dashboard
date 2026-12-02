@@ -390,7 +390,7 @@ def _p2p_param_sets(h: hb.Hyblock, path: str) -> list[dict]:
 
 
 CUM_PATHS = ()   # getestet: cumulativeLiqLevel ist nur eine Momentaufnahme (keine Zeitreihe), Rest gibt es nicht
-CUM_REF_TIME, CUM_REF_VALUE = "2026-12-02 12:00", -50   # Ablesung aus Jonas' Hyblock-Chart (4h-Kerze)
+CUM_REFS = (("2026-09-21 20:00", 117.68), ("2026-11-21 04:00", -58.0))   # Ablesungen aus Jonas' Hyblock-Chart (UTC)
 CUM_ANCHOR = None   # None = so weit zurück wie Hyblock erlaubt (~3 Jahre); Hyblocks «Lookback 0» summiert ab Datenbeginn
 
 
@@ -478,10 +478,21 @@ def inputs_4h(bars: int = 1500, key: str | None = None, end: int | None = None) 
             cum = cd[cd.index >= pd.Timestamp(anchor, unit="s", tz="UTC")].fillna(0).cumsum()
             # Hyblock summiert ab seinem Datenbeginn (vor unserem 3-Jahres-Fenster) → konstanter Versatz.
             # Einmal an Jonas' Chart geeicht: Wert CUM_REF_VALUE zum Zeitpunkt CUM_REF_TIME.
-            ref = pd.Timestamp(CUM_REF_TIME, tz="UTC")
-            if ref in cum.index:
-                cum = cum + (CUM_REF_VALUE - cum.loc[ref])
-                info["liqcum_eich"] = f"geeicht: {CUM_REF_VALUE} am {CUM_REF_TIME} UTC"
+            refs = [(pd.Timestamp(t, tz="UTC"), v) for t, v in CUM_REFS if pd.Timestamp(t, tz="UTC") in cum.index]
+            if len(refs) >= 2:                 # zwei Ablesungen → Versatz und Massstab (a sollte ≈ 1 sein)
+                (t1, v1), (t2, v2) = refs[0], refs[1]
+                c1, c2 = cum.loc[t1], cum.loc[t2]
+                a = (v1 - v2) / (c1 - c2) if c1 != c2 else 1.0
+                if not 0.2 < abs(a) < 5:       # unplausibel → nur Versatz
+                    a = 1.0
+                b = v1 - a * c1
+                cum = a * cum + b
+                info["liqcum_eich"] = (f"geeicht an {len(refs)} Ablesungen ({', '.join(f'{v:g} am {t:%d.%m. %H:%M}' for t, v in refs)} UTC)"
+                                       f" · Massstab {a:.2f}")
+            elif refs:
+                t1, v1 = refs[0]
+                cum = cum + (v1 - cum.loc[t1])
+                info["liqcum_eich"] = f"geeicht: {v1:g} am {t1:%d.%m. %H:%M} UTC"
             out["count_cum"] = cum
     except Exception as exc:  # noqa: BLE001
         info["liq"] = str(exc)[:80]
