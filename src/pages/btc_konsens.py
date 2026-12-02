@@ -237,7 +237,7 @@ def konsens_view(ctx: dict, tf: str = "1h") -> None:
       st.caption("Punkte: Kapitulation +1 (12 h aktiv) · Orderbuch ±1 (4 h) · CVD-Divergenz ±2 (24 h) · "
                "Liquidation-Levels rot −1 / grün +1 nur wenn eingeschaltet (24 h ab Beginn einer Phase) · "
                "Momentum-Regime ±1 beim Wechsel (12 h) · CVD-RSI Kleine/Wale −1 nur Short (12 h ab Phasenbeginn) · "
-               "Boden & Top +2 solange Boden-Score ≥ 4 · Heatmap-Magnet ±1 (12 h ab Phasenbeginn). Neutral = 0. "
+               "Boden & Top +2 solange Boden-Score ≥ 4, −1 solange Top-Hitze ≥ 4 · Heatmap-Magnet ±1 (12 h ab Phasenbeginn). Neutral = 0. "
                "Kein Modell erreicht allein ±3 – es braucht immer mindestens zwei.")
     opts = ["1 Jahr", "3 Jahre", "Alles"] if daily else ["7 Tage", "30 Tage", "Alles"]
     span = st.radio("Zeitraum", opts, index=2 if daily else 1, horizontal=True, key=f"ks_span_k_{tf}")
@@ -897,15 +897,15 @@ def bodentop_view(m: ks.Model, ctx: dict) -> int | None:
         st.warning("Für diesen Zeitpunkt gibt es keine Daten.")
         return None
     last = d.iloc[-1]
-    vote = 1 if last["sig_long"] else None
+    vote = 1 if last["sig_long"] else (-1 if last["sig_short"] else None)
     sc, th = last.get("boden_score"), last.get("top_hitze")
     fg = last.get("fg")
     txt = (f"Boden-Score {sc:.0f}/5 · Top-Hitze {th:.0f}/5" if pd.notna(sc) and pd.notna(th) else "keine Werte") + \
           (f" · Fear & Greed {fg:.0f}" if pd.notna(fg) else "") + f" · Tabelle bis {bt.index[-1]:%d.%m.%Y}"
     if vote == 1:
         st.success(f"**🟢 BODEN-BEREICH → +2 im Konsens** · {txt}")
-    elif pd.notna(th) and th >= 4:
-        st.warning(f"**🟠 Top-Hitze hoch** – nur Info (historisch Momentum, kein Short) · {txt}")
+    elif vote == -1:
+        st.error(f"**🔴 TOP-BEREICH → −1 im Konsens** (Achtung: historisch oft Momentum) · {txt}")
     else:
         st.info(f"**⚪ Kein Boden-Signal** · {txt}")
     if last["stale_days"] >= 2:
@@ -925,7 +925,7 @@ def bodentop_view(m: ks.Model, ctx: dict) -> int | None:
     c = bt["close"]
     rows = []
     for nm, mask in (("🟢 Boden-Score ≥ 4 (zählt)", bt["boden_score"] >= 4), ("Boden-Score ≥ 5", bt["boden_score"] >= 5),
-                     ("🟠 Top-Hitze ≥ 4 (nur Info)", bt["top_hitze"] >= 4), ("Top-Hitze ≥ 5 (nur Info)", bt["top_hitze"] >= 5),
+                     ("🔴 Top-Hitze ≥ 4 (zählt −1)", bt["top_hitze"] >= 4), ("Top-Hitze ≥ 5", bt["top_hitze"] >= 5),
                      ("alle Tage", c.notna())):
         row = {"Signal": nm, "Tage": int(mask.sum())}
         for h in (7, 30, 90):
@@ -959,8 +959,10 @@ def bodentop_hour_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None 
     fig.add_hline(y=4, line=dict(color=GREEN, dash="dot", width=1), row=2, col=1)
     fig.update_yaxes(range=[0, 5.5], title_text="Score", row=2, col=1)
     fig.update_xaxes(rangeslider_visible=False)
-    st_ = d["sig_long"].astype(int)
-    base_layout(fig, mode, "BTC 1h, letzte 30 Tage – grün = Boden-Score ≥ 4 (zählt +2)", height=520)
+    st_ = d["sig_long"].astype(int) - d["sig_short"].astype(int)
+    fig.add_hline(y=4, line=dict(color=RED, dash="dot", width=1), row=2, col=1)
+    base_layout(fig, mode, "BTC 1h, letzte 30 Tage – grün = Boden-Score ≥ 4 (+2), rot = Top-Hitze ≥ 4 (−1)",
+                height=520)
     fig.update_layout(shapes=list(fig.layout.shapes) + _state_shapes(d.index, st_, pd.Timedelta(minutes=30), 0.15))
     return fig
 
@@ -1180,7 +1182,7 @@ def boden_view(m: ks.Model, ctx: dict) -> int | None:
     d = ks.boden_zone(_boden_table(p.stat().st_mtime))
     last = d.iloc[-1]
     recent = d["sig_long"].tail(30).any()
-    vote = 1 if last["sig_long"] else None
+    vote = 1 if last["sig_long"] else (-1 if last["sig_short"] else None)
     fg = last.get("fg")
     fgt = f" · Fear & Greed {fg:.0f}" if pd.notna(fg) else ""
     if last["sig_long"]:

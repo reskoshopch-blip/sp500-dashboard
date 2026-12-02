@@ -403,3 +403,16 @@ def test_bodentop_hourly_uses_previous_day_and_fills_forward():
     assert d["sig_long"].iloc[-1] and d["stale_days"].iloc[-1] > 0   # nach Tabellenende weitergetragen
     k = ks.konsens_score({"bodentop_1h": d, "liqheat_1h": px.assign(sig_long=False, sig_short=False)})
     assert k.index.max() == hrs[-1] and k["score"].iloc[-1] == 2
+
+
+def test_bodentop_top_counts_minus_one():
+    import pandas as pd
+    from src.crypto import konsens as ks
+    days = pd.date_range("2026-11-20", periods=5, freq="D", tz="UTC")
+    bt = pd.DataFrame({"boden_score": 1, "top_hitze": [1, 5, 5, 5, 5], "close": 60000.0}, index=days)
+    hrs = pd.date_range("2026-11-20", periods=24 * 6, freq="h", tz="UTC")
+    px = pd.DataFrame({"open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0}, index=hrs)
+    d = ks.bodentop_hourly(px, bt)
+    assert not d.loc["2026-11-21 05:00", "sig_short"] and d.loc["2026-11-22 05:00", "sig_short"]
+    k = ks.konsens_score({"bodentop_1h": d, "liqheat_1h": px.assign(sig_long=False, sig_short=False)})
+    assert k["score"].iloc[-1] == -1

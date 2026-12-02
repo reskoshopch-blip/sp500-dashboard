@@ -81,13 +81,14 @@ MODELS: list[Model] = [
           "Eigene Berechnung aus dem Hyblock-Volume-Delta – nicht identisch mit Hyblocks «Cumulative CVD RSI» (dessen "
           "Formel ist nicht offen). Noch kein Langzeit-Test (Hyblocks Backtest kann den RSI nicht auf den kumulierten "
           "CVD legen) → zählt nur 1 Punkt. Test-Tabelle unten mit den geladenen ~2 Monaten."),
-    Model("bodentop_1h", "1h", "Boden & Top (langfristig)", "Long",
+    Model("bodentop_1h", "1h", "Boden & Top (langfristig)", "Beide",
           "Die Tages-Werte von «BTC Boden & Top» im Stundenchart: Boden-Score ≥ 4 (bestes Signal: Angst, Funding, "
-          "Wal-Positionen, Spot-CVD) → +2, solange er gilt. Top-Hitze wird angezeigt, zählt aber NICHT als Short – "
-          "hohe Top-Hitze war historisch Momentum (danach meist weiter hoch). Wert vom Vortag (abgeschlossener Tag).",
+          "Wal-Positionen, Spot-CVD) → +2, solange er gilt. Top-Hitze ≥ 4 (Gier, Top-CVD …) → −1, solange sie gilt "
+          "(auf deinen Wunsch – im Test war das kein Short, deshalb nur 1 Punkt). Wert vom Vortag (abgeschlossener Tag).",
           "Seit 2018 (Tagesdaten, 3300 Tage): Boden-Score ≥ 4 (295 Tage): 7 Tage danach 61 % höher, Ø +2,2 %; 30 Tage "
           "66 % höher, Ø +6,7 % (alle Tage 53 %, Ø +3,6 %). Boden-Score ≥ 5 (57 Tage): 30 Tage Ø +7,5 %. Top-Hitze ≥ 5 "
-          "(83 Tage): 30 Tage danach 78 % HÖHER, Ø +17,7 % → kein Top-Signal. Gesucht, aber nicht gefunden: ein "
+          "(83 Tage): 30 Tage danach 78 % HÖHER, Ø +17,7 %; Top-Hitze ≥ 4 (213 Tage): 70 % höher, Ø +18,4 % → als Short "
+          "historisch falsch, zählt trotzdem −1 (Gegengewicht im Konsens). Gesucht, aber nicht gefunden: ein "
           "Short aus diesen Daten (Top-Hitze fällt, Gier + Top-CVD, Gier kühlt ab – alles ohne Vorteil). "
           "90 Tage nach Boden-Score ≥ 4 nur Ø +5,7 % → wirkt über Wochen, nicht Monate."),
     Model("liqheat_1h", "1h", "Liquidations-Heatmap (Magnet)", "Beide",
@@ -416,7 +417,7 @@ def langfrist_trend(px: pd.DataFrame, daily: pd.DataFrame, span: int = TREND_SPA
     return d
 
 
-def bodentop_hourly(px: pd.DataFrame, bt: pd.DataFrame, min_score: int = 4) -> pd.DataFrame:
+def bodentop_hourly(px: pd.DataFrame, bt: pd.DataFrame, min_score: int = 4, top_min: int = 4) -> pd.DataFrame:
     """Modell 7 (1h): Boden-&-Top-Tageswerte auf Stunden. Jeder Tag bekommt den Wert des Vortags (abgeschlossen).
     Nach dem letzten Tag der Tabelle wird weitergetragen (Daten kommen vom PC) – `stale_days` zeigt das Alter."""
     b = bt.sort_index().copy()
@@ -431,7 +432,7 @@ def bodentop_hourly(px: pd.DataFrame, bt: pd.DataFrame, min_score: int = 4) -> p
         d[c] = m[c].to_numpy()
     d["stale_days"] = np.clip((day - (b.index[-1] + pd.Timedelta(days=1))).days.to_numpy(), 0, None)
     d["sig_long"] = d["boden_score"].fillna(0) >= min_score
-    d["sig_short"] = False
+    d["sig_short"] = (d["top_hitze"].fillna(0) >= top_min) & ~d["sig_long"]
     return d
 
 
@@ -599,7 +600,7 @@ WEIGHTS: dict[str, tuple[float, float, int]] = {
     "liqlevels_1h": (1, 1, 24),
     "umr_1h": (1, 1, 12),
     "cvdrsi_1h": (0, 1, 12),
-    "bodentop_1h": (2, 0, 1),         # Dauer-Zustand (Tageswert), stärkster Langzeit-Befund
+    "bodentop_1h": (2, 1, 1),         # Dauer-Zustand (Tageswert): Boden +2, Top −1 (Top im Test ohne Vorteil)
     "liqheat_1h": (1, 1, 12),         # eigene Schätzung, noch ohne Langzeit-Test → 1 Punkt          # eigene Berechnung, noch ohne Langzeit-Test → 1 Punkt
     # Tag (Haltedauer in Tagen)
     "orderbuch_1d": (1, 1, 14),       # Bid/Ask-Ratio > +0,4 / < −0,2, Vorteil über Wochen
