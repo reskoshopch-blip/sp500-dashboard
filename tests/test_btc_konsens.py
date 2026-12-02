@@ -317,16 +317,21 @@ def test_cvd_rsi_variant_e_size_buckets():
     assert d["re_long"].iloc[85:100].any() and not d["re_short"].iloc[85:100].any()
 
 
-def test_model6_short_only_in_konsens():
+def test_model6_does_not_count_and_common_period():
     import pandas as pd
     from src.crypto import konsens as ks
     assert ks.SLOTS["1h"] == 6 and len(ks.models_for("1h")) == 6
     idx = pd.date_range("2026-01-01", periods=50, freq="h", tz="UTC")
     base = pd.DataFrame({"close": 100.0, "high": 101.0, "low": 99.0}, index=idx)
-    m6 = base.assign(sig_long=True, sig_short=False)
+    m6 = base.assign(sig_long=False, sig_short=False)
     m6.loc[idx[10:30], "sig_short"] = True
-    d = ks.konsens_score({"cvdrsi_1h": m6})
-    assert (d["score"] <= 0).all() and d.loc[idx[10], "score"] == -1 and d.loc[idx[22], "score"] == 0
+    assert (ks.konsens_score({"cvdrsi_1h": m6})["score"] == 0).all()     # Modell 6 zählt nicht
+    # gemeinsamer Zeitraum: ein Modell mit längerer Historie verlängert den Konsens nicht
+    long_idx = pd.date_range("2025-12-01", periods=1000, freq="h", tz="UTC")
+    cvd = pd.DataFrame({"close": 100.0, "high": 101.0, "low": 99.0, "sig_long": False, "sig_short": False},
+                       index=long_idx)
+    d = ks.konsens_score({"cvd_div_1h": cvd, "orderbuch_1h": base.assign(sig_long=False, sig_short=False)})
+    assert d.index.min() == idx[0] and d.index.max() == idx[-1]
 
 
 def test_boden_zone_and_daily_konsens():

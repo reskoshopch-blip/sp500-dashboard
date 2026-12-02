@@ -235,7 +235,7 @@ def konsens_view(ctx: dict, tf: str = "1h") -> None:
     else:
       st.caption("Punkte: Kapitulation +1 (12 h aktiv) · Orderbuch ±1 (4 h) · CVD-Divergenz ±2 (24 h) · "
                "Liquidation-Levels rot −1 / grün +1 nur wenn eingeschaltet (24 h ab Beginn einer Phase) · "
-               "Momentum-Regime ±1 beim Wechsel (12 h) · CVD-RSI Kleine vs. Wale −1 (12 h ab Phasenbeginn). Neutral = 0. "
+               "Momentum-Regime ±1 beim Wechsel (12 h) · CVD-RSI (Modell 6) zählt nicht – weicht von Hyblock ab. Neutral = 0. "
                "Kein Modell erreicht allein ±3 – es braucht immer mindestens zwei.")
     opts = ["1 Jahr", "3 Jahre", "Alles"] if daily else ["7 Tage", "30 Tage", "Alles"]
     span = st.radio("Zeitraum", opts, index=2 if daily else 1, horizontal=True, key=f"ks_span_k_{tf}")
@@ -284,8 +284,8 @@ def konsens_chart(d: pd.DataFrame, mode: str, tf: str = "1h") -> go.Figure:
         if f"p_{k}" in d:
             fig.add_trace(go.Bar(x=d.index, y=d[f"p_{k}"].fillna(0), name=names.get(k, k),
                                  marker_color=colors.get(k, "#8a8a8a")), row=2, col=1)
-    fig.add_trace(go.Scatter(x=d.index, y=d["score"], name="Summe", line=dict(color="#ffffff", width=1)),
-                  row=2, col=1)
+    fig.add_trace(go.Scatter(x=d.index, y=d["score"], name="Summe",
+                             line=dict(color="#ffffff" if mode == "dark" else "#333333", width=1.2)), row=2, col=1)
     for y in (ks.THRESHOLD, -ks.THRESHOLD):
         fig.add_hline(y=y, line=dict(color=GREEN if y > 0 else RED, dash="dash", width=1), row=2, col=1)
     fig.update_yaxes(title_text="Punkte", row=2, col=1)
@@ -492,7 +492,7 @@ def cvd_view(m: ks.Model, ctx: dict) -> int | None:
             st.warning("Für diesen Zeitpunkt gibt es keine Daten.")
             return None
     last = d.iloc[-1]
-    cnt = st.multiselect("Zusätzlich im Konsens mitzählen (noch ohne Langzeit-Test)",
+    cnt = st.multiselect("Zusätzlich im Konsens mitzählen (ohne Langzeit-Test · D weicht vom Hyblock-CVD-RSI ab)",
                          [n for n in ("D · Spot vs. Gesamtmarkt",) if "rd_long" in d], key="ks_cvd_extra")
     for n in cnt:
         a, b = ("rd_long", "rd_short") if n.startswith("D") else ("re_long", "re_short")
@@ -775,6 +775,8 @@ def umr_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) ->
 def cvdrsi_view(m: ks.Model, ctx: dict) -> int | None:
     st.subheader(f"Modell 6 · {m.name}")
     st.caption(m.rule)
+    st.warning("⚠️ Zählt nicht im Konsens: Die Berechnung stimmt nicht mit deinem Hyblock-Indikator «Cumulative CVD "
+               "RSI» überein (am 02.12. an zwei Zeitpunkten nachgerechnet). Nur zum Anschauen.")
     if not hb.api_key():
         st.info("Braucht den Hyblock-Schlüssel.")
         return None

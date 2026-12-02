@@ -75,11 +75,12 @@ MODELS: list[Model] = [
           "nicht abrufbar. Test-Tabelle unten mit den geladenen ~100 Tagen. Früherer Test auf der alten Seite: als "
           "Einstieg zusammen mit einem Liquiditäts-Sweep Long +0,27 R, Short mit Trendfilter +0,41 R je Trade (2R-Ziel)."),
     Model("cvdrsi_1h", "1h", "CVD-RSI-Divergenz Kleine vs. Wale (nur Short)", "Short",
-          "RSI(14) des kumulierten CVD (Binance Perp): Kleine 0–10k > 70 UND Wale 100k–10M < 30 = die Kleinen kaufen, "
-          "die Wale verkaufen → Short. Pro Phase ein Signal (12 Std. Pause).",
-          "Von dir auf dem Hyblock-Chart erkannt (Hochs am 2.10., 5.10., 21.10., 5.11., 17.11.). Noch kein 2-Jahres-Test: "
-          "Hyblocks Backtest kann den RSI nicht auf den kumulierten CVD legen. Test-Tabelle unten mit den geladenen "
-          "~2 Monaten. Long-Seite bewusst weggelassen."),
+          "RSI(14) des kumulierten Volume Delta (Binance Perp): Kleine 0–10k > 70 UND Wale 100k–10M < 30 = die Kleinen "
+          "kaufen, die Wale verkaufen → Short. Pro Phase ein Signal (12 Std. Pause).",
+          "ZÄHLT NICHT IM KONSENS. Geprüft am 02.12.2026: Mit dem Volume Delta der Hyblock-API lässt sich dein "
+          "Hyblock-Indikator «Cumulative CVD RSI 14» nicht nachrechnen (zwei Vergleichszeitpunkte, alle üblichen RSI-/"
+          "CVD-Varianten, Abweichung > 40 RSI-Punkte). Hyblock rechnet diesen CVD intern anders; einen eigenen "
+          "CVD-Endpunkt gibt es in der API nicht. Nur zum Anschauen."),
     Model("orderbuch_1d", "1d", "Orderbuch Tages-Ratio (Spot 0–10 %)", "Beide",
           "Bid/Ask-Ratio Binance Spot (0–10 % Tiefe), Tageskerze. Dein Filter: > +0,6 = starkes Long, < −0,45 = starkes "
           "Short. Gezählt wird ab > +0,4 (Long) bzw. < −0,2 (Short) – nur dort gibt es genug Fälle für einen Test.",
@@ -447,7 +448,7 @@ WEIGHTS: dict[str, tuple[float, float, int]] = {
     "cvd_div_1h": (2, 2, 24),         # stärkstes Modell, 1–3 Tage
     "liqlevels_1h": (1, 1, 24),
     "umr_1h": (1, 1, 12),
-    "cvdrsi_1h": (0, 1, 12),
+    "cvdrsi_1h": (0, 0, 12),          # zählt NICHT: weicht vom Hyblock-Indikator ab (geprüft 02.12.2026)
     # Tag (Haltedauer in Tagen)
     "orderbuch_1d": (1, 1, 14),       # Bid/Ask-Ratio > +0,4 / < −0,2, Vorteil über Wochen
     "boden_1d": (2, 0, 30),           # Boden-Zone, stärkster Tages-Befund          # nur Short, noch ohne Langzeit-Test → 1 Punkt             # Regime-Wechsel; noch ohne Langzeit-Test → 1 Punkt       # Rot (Grün nur wenn eingeschaltet); hält lange an → nur 1 Punkt
@@ -470,8 +471,11 @@ def konsens_score(series: dict[str, pd.DataFrame], liq_green: bool = False,
     frames = {k: v for k, v in series.items() if k in WEIGHTS and v is not None and len(v)}
     if not frames:
         return pd.DataFrame()
-    idx = sorted(set().union(*[f.index for f in frames.values()]))
-    idx = pd.DatetimeIndex(idx)
+    idx = pd.DatetimeIndex(sorted(set().union(*[f.index for f in frames.values()])))
+    # nur dort rechnen, wo ALLE Modelle Daten haben – sonst zählt z. B. die Boden-Zone allein (vor Hyblock-Start)
+    start = max(f.index.min() for f in frames.values())
+    end = min(f.index.max() for f in frames.values())
+    idx = idx[(idx >= start) & (idx <= end)]
     out = pd.DataFrame(index=idx)
     for c in ("open", "high", "low", "close"):
         for f in frames.values():
