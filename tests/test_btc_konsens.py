@@ -541,6 +541,13 @@ def test_p2p_param_sets_and_paged_override():
             H.calls.append(p)
             return {"data": []}
     sets = ks._p2p_param_sets(H(), "stablecoinPremiumP2P")
-    assert sets[0] == {"stablecoin": "usdc"} and {"stablecoin": "usdc", "coin": None} in sets
+    assert sets[0] == {"coin": None} and {"stablecoin": "usdc"} in sets
     ks._paged(H(), "x", "4h", 1_767_225_600, 1_767_225_600 + 3600 * 8, coin=None, stablecoin="usdc")
     assert "coin" not in H.calls[-1] and H.calls[-1]["stablecoin"] == "usdc"
+
+
+def test_first_num_partial_match():
+    import pandas as pd
+    from src.crypto import konsens as ks
+    d = pd.DataFrame({"usdtPremium": [1.0], "usdcPremium": [2.5]})
+    assert ks._first_num(d, ("usdc", "premium")).iloc[0] == 2.5

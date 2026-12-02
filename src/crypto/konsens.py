@@ -342,6 +342,10 @@ def _first_num(d: pd.DataFrame, prefer: tuple[str, ...]) -> pd.Series | None:
     for n in prefer:
         if n in d:
             return pd.to_numeric(d[n], errors="coerce")
+    for n in prefer:                                   # Teil-Treffer, z. B. "usdcPremium" für "usdc"
+        hit = next((c for c in d.columns if n.lower() in str(c).lower()), None)
+        if hit is not None:
+            return pd.to_numeric(d[hit], errors="coerce")
     num = d.apply(pd.to_numeric, errors="coerce")
     cols = [c for c in num.columns if num[c].notna().any()]
     return num[cols[0]] if len(cols) == 1 else None
@@ -350,7 +354,7 @@ def _first_num(d: pd.DataFrame, prefer: tuple[str, ...]) -> pd.Series | None:
 def _p2p_param_sets(h: hb.Hyblock, path: str) -> list[dict]:
     """Parameter-Varianten für die P2P-Prämie: zuerst aus /endpointInfo (Parameter mit 'usdc' als erlaubtem Wert),
     dann typische Namen. coin=None heisst: coin=BTC weglassen."""
-    sets: list[dict] = []
+    sets: list[dict] = [{"coin": None}]        # laut API: nur timeframe/limit/startTime/endTime/sort erlaubt
     info = h.endpoint_info(path)
     names: set[str] = set()
 
