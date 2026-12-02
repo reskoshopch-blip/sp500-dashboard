@@ -36,7 +36,7 @@ class Model:
     ready: bool = True
 
 
-SLOTS = {"15m": 5, "1h": 8, "4h": 5, "1d": 5}
+SLOTS = {"15m": 5, "1h": 9, "4h": 5, "1d": 5}
 MODELS: list[Model] = [
     Model("kapitulation_1h", "1h", "Kapitulations-Boden", "Long",
           "OI-Delta < 3. Perzentil · Volume-Delta < 3. Perzentil · Long-Liquidationen > 97. Perzentil (je 30 Tage) · "
@@ -100,6 +100,14 @@ MODELS: list[Model] = [
           "Noch kein Langzeit-Test: Hyblock bietet die Heatmap nicht als Backtest-Indikator, lange Binance-Kerzen sind "
           "von hier aus nicht abrufbar → zählt nur 1 Punkt. Test-Tabelle unten mit den geladenen ~100 Tagen. "
           "Grössen sind eine Schätzung (wie Hyblocks eigenes Mass, keine Dollar)."),
+    Model("flush_1h", "1h", "Liquidations-Flush (Long-Liqs + Market Orders)", "Long",
+          "Long-Liquidationen > 97. Perzentil UND Anzahl Market Orders > 97. Perzentil (je 30 Tage, Binance Perp) UND "
+          "Kurs in 24 Std. ≥ 3 % gefallen = Panik-Ausverkauf, gehebelte Longs werden rausgespült → Long (+2, 12 Std.). "
+          "Zusammen mit Boden & Top (+2) reicht es für Konsens Long – sobald der Kurs bestätigt.",
+          "Hyblock 2 J. (1h): 103 Std. · 4 Std. danach 58 % höher, Ø +0,21 % · 1 Tag danach 59 % höher, Ø +0,78 % · "
+          "3 Tage 61 % höher, Ø +0,55 % (alle Stunden: 50 % / −0,04 % / −0,13 %) · nach 7 Tagen kein Vorteil (47 %, "
+          "Ø −1,5 %) → Bounce-Signal für 1–3 Tage, kein Trendwechsel. Ohne den 3-%-Kursfilter (205 Std.): 1 Tag nur "
+          "55 %, Ø +0,36 %. Mit Kauf-Überhang der Market Orders statt Gesamtzahl: kein Vorteil."),
     Model("orderbuch_1d", "1d", "Orderbuch Tages-Ratio (Spot 0–10 %)", "Beide",
           "Bid/Ask-Ratio Binance Spot (0–10 % Tiefe), Tageskerze. Dein Filter: > +0,6 = starkes Long, < −0,45 = starkes "
           "Short. Gezählt wird ab > +0,4 (Long) bzw. < −0,2 (Short) UND zusätzlich 90-Tage-Perzentil < 10 – "
@@ -192,9 +200,62 @@ def hyblock_inputs(tf: str = "1h", bars: int = 1500, key: str | None = None, end
             out["liq_long"] = pd.to_numeric(d["longLiquidation"], errors="coerce")
         if "shortLiquidation" in d:
             out["liq_short"] = pd.to_numeric(d["shortLiquidation"], errors="coerce")
-        return pd.DataFrame(out).sort_index()
+        mo = market_orders(h, tf, start, end)
+        if mo is not None:
+            out["mo_total"] = mo
+        df = pd.DataFrame(out).sort_index()
+        df.attrs["mo_info"] = getattr(market_orders, "last_info", "")
+        return df
     finally:
         h.close()
+
+
+MO_PATHS = ("marketOrderCount", "marketOrder", "marketOrders", "marketOrdersCount")
+
+
+def market_orders(h: hb.Hyblock, tf: str, start: int, end: int) -> pd.Series | None:
+    """Anzahl Market Orders (alle Grössen, Binance Perp). Endpunkt-Name wird probiert; Ergebnis in last_info."""
+    info = {}
+    for path in MO_PATHS:
+        try:
+            d = _paged(h, path, tf, start, end, exchange=hb.PERP_EX, bucket="all")
+        except Exception as exc:  # noqa: BLE001
+            info[path] = str(exc)[:80]
+            continue
+        if d.empty:
+            info[path] = "leer"
+            continue
+        num = d.apply(pd.to_numeric, errors="coerce")
+        cols = [c for c in num.columns if num[c].notna().any()]
+        tot = [c for c in cols if c.lower() in ("total", "count", "totalcount", "marketorder", "marketordercount")]
+        buy = [c for c in cols if "buy" in c.lower()]
+        sell = [c for c in cols if "sell" in c.lower()]
+        if tot:
+            s_ = num[tot[0]]
+        elif buy and sell:
+            s_ = num[buy[0]] + num[sell[0]]
+        else:
+            info[path] = f"Felder: {cols[:6]}"
+            continue
+        market_orders.last_info = f"{path}: ok"
+        return s_
+    market_orders.last_info = str(info)
+    return None
+
+
+market_orders.last_info = ""
+
+
+def flush(df: pd.DataFrame, hi: float = 97, drop: float = -0.03, bars: int = 24) -> pd.DataFrame:
+    """Modell 9 (1h): Liquidations-Flush. Long-Liquidationen > 97. Perzentil UND Market Orders > 97. Perzentil
+    (je 30 Tage) UND Kurs in 24 Std. ≥ 3 % gefallen → Ausverkauf mit Panik-Volumen → Bounce."""
+    d = df.copy()
+    d["p_ll"] = _pct(d["liq_long"].fillna(0))
+    d["p_mo"] = _pct(d["mo_total"]) if "mo_total" in d else np.nan
+    d["ret24"] = d["close"] / d["close"].shift(bars) - 1
+    d["sig_long"] = (d["p_ll"] > hi) & (d["p_mo"] > hi) & (d["ret24"] <= drop)
+    d["sig_short"] = False
+    return d
 
 
 def kapitulation(df: pd.DataFrame, lo: float = 3, hi: float = 97, drop: float = -0.01, drop_bars: int = 4) -> pd.DataFrame:
@@ -601,7 +662,8 @@ WEIGHTS: dict[str, tuple[float, float, int]] = {
     "umr_1h": (1, 1, 12),
     "cvdrsi_1h": (0, 1, 12),
     "bodentop_1h": (2, 1, 1),         # Dauer-Zustand (Tageswert): Boden +2, Top −1 (Top im Test ohne Vorteil)
-    "liqheat_1h": (1, 1, 12),         # eigene Schätzung, noch ohne Langzeit-Test → 1 Punkt          # eigene Berechnung, noch ohne Langzeit-Test → 1 Punkt
+    "liqheat_1h": (1, 1, 12),
+    "flush_1h": (2, 0, 12),           # Panik-Ausverkauf → Bounce 1–3 Tage         # eigene Schätzung, noch ohne Langzeit-Test → 1 Punkt          # eigene Berechnung, noch ohne Langzeit-Test → 1 Punkt
     # Tag (Haltedauer in Tagen)
     "orderbuch_1d": (1, 1, 14),       # Bid/Ask-Ratio > +0,4 / < −0,2, Vorteil über Wochen
     "boden_1d": (2, 0, 30),           # Boden-Zone, stärkster Tages-Befund          # nur Short, noch ohne Langzeit-Test → 1 Punkt             # Regime-Wechsel; noch ohne Langzeit-Test → 1 Punkt       # Rot (Grün nur wenn eingeschaltet); hält lange an → nur 1 Punkt

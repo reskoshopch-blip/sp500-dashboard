@@ -321,7 +321,7 @@ def test_cvd_rsi_variant_e_size_buckets():
 def test_model6_short_only_and_common_period():
     import pandas as pd
     from src.crypto import konsens as ks
-    assert ks.SLOTS["1h"] == 8 and len(ks.models_for("1h")) == 8
+    assert ks.SLOTS["1h"] == 9 and len(ks.models_for("1h")) == 9
     idx = pd.date_range("2026-01-01", periods=50, freq="h", tz="UTC")
     base = pd.DataFrame({"close": 100.0, "high": 101.0, "low": 99.0}, index=idx)
     m6 = base.assign(sig_long=False, sig_short=False)
@@ -435,3 +435,26 @@ def test_long_filter_waits_for_price_confirmation():
     k = ks.konsens_score({"bodentop_1h": a, "liqheat_1h": base.assign(sig_long=True, sig_short=False)},
                          long_threshold=4, confirm_long=True)
     assert not k["kons_long"].any()                      # +3 reicht mit Filter nicht mehr
+
+
+def test_flush_and_market_order_parsing():
+    import numpy as np
+    import pandas as pd
+    from src.crypto import konsens as ks
+    n = 900
+    idx = pd.date_range("2026-01-01", periods=n, freq="h", tz="UTC")
+    rng = np.random.default_rng(0)
+    c = np.full(n, 100.0)
+    c[-5:] = 95.0                                                  # −5 % am Ende
+    df = pd.DataFrame({"liq_long": rng.uniform(0, 1, n), "mo_total": rng.uniform(0, 1, n), "close": c}, index=idx)
+    df.iloc[-1, :2] = [50.0, 50.0]                                # extreme Liqs + Orders
+    d = ks.flush(df)
+    assert d["sig_long"].iloc[-1] and d["sig_long"].sum() == 1
+
+    class H:
+        def get(self, path, **p):
+            if path != "marketOrderCount":
+                raise RuntimeError("404")
+            return {"data": [{"openDate": 1_767_225_600 + i * 3600, "buyCount": 2, "sellCount": 3} for i in range(5)]}
+    s = ks.market_orders(H(), "1h", 1_767_225_600, 1_767_225_600 + 5 * 3600)
+    assert s is not None and (s == 5).all() and "marketOrderCount" in ks.market_orders.last_info

@@ -172,12 +172,13 @@ def page() -> None:
 
 SHORT = {"kapitulation_1h": "Kapitulation", "orderbuch_1h": "Orderbuch", "cvd_div_1h": "CVD-Div.",
          "liqlevels_1h": "Liq-Levels", "umr_1h": "Regime", "cvdrsi_1h": "CVD-RSI", "orderbuch_1d": "Orderbuch",
-         "boden_1d": "Boden-Zone", "bodentop_1h": "Boden & Top", "liqheat_1h": "Heatmap"}
+         "boden_1d": "Boden-Zone", "bodentop_1h": "Boden & Top", "liqheat_1h": "Heatmap", "flush_1h": "Flush"}
 VIEWS = {"kapitulation_1h": lambda m, c: kapitulation_view(m, c), "orderbuch_1h": lambda m, c: orderbuch_view(m, c),
          "cvd_div_1h": lambda m, c: cvd_view(m, c), "liqlevels_1h": lambda m, c: liqlevel_view(m, c),
          "umr_1h": lambda m, c: umr_view(m, c), "cvdrsi_1h": lambda m, c: cvdrsi_view(m, c),
          "orderbuch_1d": lambda m, c: orderbuch_day_view(m, c), "boden_1d": lambda m, c: boden_view(m, c),
-         "bodentop_1h": lambda m, c: bodentop_view(m, c), "liqheat_1h": lambda m, c: heatmap_view(m, c)}
+         "bodentop_1h": lambda m, c: bodentop_view(m, c), "liqheat_1h": lambda m, c: heatmap_view(m, c),
+         "flush_1h": lambda m, c: flush_view(m, c)}
 
 
 def timeframe_tab(tf: str) -> None:
@@ -246,7 +247,7 @@ def konsens_view(ctx: dict, tf: str = "1h") -> None:
       st.caption("Punkte: Kapitulation +1 (12 h aktiv) · Orderbuch ±1 (4 h) · CVD-Divergenz ±2 (24 h) · "
                "Liquidation-Levels rot −1 / grün +1 nur wenn eingeschaltet (24 h ab Beginn einer Phase) · "
                "Momentum-Regime ±1 beim Wechsel (12 h) · CVD-RSI Kleine/Wale −1 nur Short (12 h ab Phasenbeginn) · "
-               "Boden & Top +2 solange Boden-Score ≥ 4, −1 solange Top-Hitze ≥ 4 · Heatmap-Magnet ±1 (12 h ab Phasenbeginn). Neutral = 0. "
+               "Boden & Top +2 solange Boden-Score ≥ 4, −1 solange Top-Hitze ≥ 4 · Liquidations-Flush +2 (12 h) · Heatmap-Magnet ±1 (12 h ab Phasenbeginn). Neutral = 0. "
                "Kein Modell erreicht allein ±3 – es braucht immer mindestens zwei.")
     opts = ["1 Jahr", "3 Jahre", "Alles"] if daily else ["7 Tage", "30 Tage", "Alles"]
     span = st.radio("Zeitraum", opts, index=2 if daily else 1, horizontal=True, key=f"ks_span_k_{tf}")
@@ -294,7 +295,7 @@ def konsens_chart(d: pd.DataFrame, mode: str, tf: str = "1h", long_line: float =
                                line_width=0, layer="below"))
     colors = {"kapitulation_1h": "#26d9b0", "orderbuch_1h": "#8fa3d6", "cvd_div_1h": "#fab219",
               "liqlevels_1h": "#ef5350", "umr_1h": "#c77dff", "cvdrsi_1h": "#4fc3f7",
-              "orderbuch_1d": "#8fa3d6", "boden_1d": "#26d9b0", "bodentop_1h": "#26d9b0", "liqheat_1h": "#ff8a65"}
+              "orderbuch_1d": "#8fa3d6", "boden_1d": "#26d9b0", "bodentop_1h": "#26d9b0", "liqheat_1h": "#ff8a65", "flush_1h": "#00e5ff"}
     names = {m.key: m.name.split(" (")[0] for m in ks.MODELS}
     for k in ks.WEIGHTS:                                     # gestapelt: wer liefert die Punkte?
         if f"p_{k}" in d:
@@ -978,6 +979,81 @@ def bodentop_hour_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None 
     base_layout(fig, mode, "BTC 1h, letzte 30 Tage – grün = Boden-Score ≥ 4 (+2), rot = Top-Hitze ≥ 4 (−1)",
                 height=520)
     fig.update_layout(shapes=list(fig.layout.shapes) + _state_shapes(d.index, st_, pd.Timedelta(minutes=30), 0.15))
+    return fig
+
+
+def flush_view(m: ks.Model, ctx: dict) -> int | None:
+    st.subheader(f"Modell 9 · {m.name}")
+    st.caption(m.rule)
+    if not hb.api_key():
+        st.info("Braucht den Hyblock-Schlüssel.")
+        return None
+    replay, cut, show_future = ctx["replay"], ctx["cut"], ctx["future"]
+    with st.spinner("Lade Liquidationen und Market Orders …"):
+        px, e1 = _hourly_px(replay, cut)
+        if replay:
+            inp, e2 = _inputs_end("1h", 1500, min(int(cut.timestamp()) + 72 * 3600, int(time.time())))
+        else:
+            inp, e2 = _inputs("1h", 1500, int(time.time() // 300))
+    if e1 or px is None:
+        st.error(f"Binance-Kurse nicht abrufbar: {e1}")
+        return None
+    if e2 or inp is None or inp.empty or "liq_long" not in inp:
+        st.error(f"Hyblock-Liquidationen nicht abrufbar: {e2}")
+        return None
+    if "mo_total" not in inp:
+        st.warning("Die Market-Order-Anzahl liefert die Hyblock-API gerade nicht (Endpunkt-Name unbekannt) – "
+                   "Modell 9 zählt erst, wenn sie da ist. Schick mir einen Screenshot davon.")
+        return None
+    d = ks.flush(inp.join(px[["open", "high", "low", "close"]], how="inner"))
+    full = d
+    d, future = _cut(d, replay, cut)
+    if d.empty:
+        st.warning("Für diesen Zeitpunkt gibt es keine Daten.")
+        return None
+    d["sig_green"] = _episodes(d["sig_long"], 12)
+    last = d.iloc[-1]
+    active = bool(d["sig_long"].tail(12).any())
+    vote = 1 if active else None
+    txt = (f"Perzentile (30 T): Long-Liqs {last['p_ll']:.0f} · Market Orders {last['p_mo']:.0f} · "
+           f"Kurs 24 h {last['ret24']:+.1%}")
+    (st.success if active else st.info)(f"**{'🟢 FLUSH – Panik-Ausverkauf (zählt +2, 12 Std.)' if active else '⚪ Kein Flush'}** · {txt}")
+    span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=1, horizontal=True, key="ks_span9")
+    view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
+    plot(flush_chart(view, theme_mode(), future.head(48) if (replay and show_future) else None), key="ks_flush_chart")
+    st.markdown("##### Test")
+    st.caption("**Hyblock, 2 Jahre:** " + m.tested)
+    rows = [{"Signal": "🟢 Flush", **r} for r in ks.evaluate(d["sig_green"], d["close"], d["high"], d["low"],
+                                                            horizons=(4, 24, 72), side="Long")]
+    ev = pd.DataFrame(rows)
+    st.caption(f"Mit den geladenen Daten ({len(d)} Std. ≈ {len(d) / 24:.0f} Tage), je Phase ein Signal.")
+    st.dataframe(ev, hide_index=True, width="stretch", key="ks_flush_ev",
+                 column_config={k: PCT for k in ev.columns if k not in ("Signal", "Horizont", "Signale")})
+    if replay:
+        signal_table(full, d, cut, show_future, "sig_long", "Long", "ks_t15")
+    ctx.setdefault("series", {})[m.key] = d
+    return vote
+
+
+def flush_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -> go.Figure:
+    fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.56, 0.22, 0.22])
+    fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
+                                 name="BTCUSDT", increasing_line_color=GREEN, decreasing_line_color=RED), row=1, col=1)
+    if future is not None and len(future):
+        fig.add_trace(go.Candlestick(x=future.index, open=future["open"], high=future["high"], low=future["low"],
+                                     close=future["close"], name="danach (Zukunft)", opacity=0.45,
+                                     increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"), row=1, col=1)
+        fig.add_vline(x=d.index[-1], line=dict(color="#fab219", width=2, dash="dash"))
+    fig.add_trace(go.Bar(x=d.index, y=d["liq_long"], name="Long-Liquidationen", marker_color=RED), row=2, col=1)
+    fig.add_trace(go.Bar(x=d.index, y=d["mo_total"], name="Market Orders (Anzahl)", marker_color="#00bcd4"),
+                  row=3, col=1)
+    shapes = [dict(type="rect", xref="x", yref="paper", x0=t - pd.Timedelta(minutes=40), x1=t + pd.Timedelta(minutes=40),
+                   y0=0, y1=1, fillcolor=GREEN, opacity=0.55, line_width=0, layer="below") for t in d.index[d["sig_green"]]]
+    fig.update_yaxes(title_text="Liqs", row=2, col=1)
+    fig.update_yaxes(title_text="Orders", row=3, col=1)
+    fig.update_xaxes(rangeslider_visible=False)
+    base_layout(fig, mode, "BTC 1h – grün = Flush (Long-Liqs + Market Orders extrem, Kurs −3 % in 24 h)", height=680)
+    fig.update_layout(bargap=0, shapes=list(fig.layout.shapes) + shapes)
     return fig
 
 
