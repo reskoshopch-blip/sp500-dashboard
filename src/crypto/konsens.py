@@ -108,6 +108,28 @@ MODELS: list[Model] = [
           "3 Tage 61 % höher, Ø +0,55 % (alle Stunden: 50 % / −0,04 % / −0,13 %) · nach 7 Tagen kein Vorteil (47 %, "
           "Ø −1,5 %) → Bounce-Signal für 1–3 Tage, kein Trendwechsel. Ohne den 3-%-Kursfilter (205 Std.): 1 Tag nur "
           "55 %, Ø +0,36 %. Mit Kauf-Überhang der Market Orders statt Gesamtzahl: kein Vorteil."),
+    # ── 4h: Jonas' Hyblock-Chart, jeder Indikator ein eigenes Modell ──
+    Model("p2p_4h", "4h", "USDC P2P-Prämie (OKX)", "Long",
+          "Stablecoin-P2P-Prämie USDC: Aufpreis, den Leute lokal für USDC zahlen. > 2,52 = hohe Nachfrage nach "
+          "Stablecoins (Kapitalflucht/Kaufkraft wartet) → Long (+1, 24 Std.).",
+          "Hyblock 2 J. (4h): 66 Kerzen · 1 Tag danach 65 % höher, Ø +0,73 % · 3 Tage 58 %, Ø +1,2 % · 7 Tage 58 %, "
+          "Ø +1,2 % (alle Kerzen: 51 % / −0,04 % · 49 % / −0,13 % · 48 % / −0,31 %)."),
+    Model("funding_4h", "4h", "Funding Rate negativ", "Long",
+          "Funding (Binance Perp, vorhergesagt) < −0,0125 % = Shorts zahlen Longs, Markt ist übershortet → Long "
+          "(+1, 24 Std.).",
+          "Hyblock 2 J. (4h): nur 12 Kerzen · 1 Tag danach 8/12 höher, Ø +1,7 % · 3 Tage 8/12, Ø +2,7 % → "
+          "Richtung stimmt, aber sehr selten (wenige Ereignisse)."),
+    Model("liqcount_4h", "4h", "Liq-Levels Anzahl (kumuliert)", "Beide",
+          "Liquidation-Level-Anzahl Delta (Long − Short, Binance Perp), aufsummiert über den geladenen Zeitraum wie "
+          "in deinem Chart. > 110 = überlongt → Short · < −56 = übershortet → Long (je 1 Punkt, 24 Std.).",
+          "Noch kein sauberer Test: Hyblock kann die kumulierte Linie nicht backtesten; das rohe Delta (> 110 / < −56) "
+          "hatte keinen Vorteil (48–52 %). Der Startpunkt der Summe ändert die Höhe der Linie – vergleiche mit deinem "
+          "Chart. Test-Tabelle unten mit den geladenen Daten."),
+    Model("ob510_4h", "4h", "Orderbuch 5–10 % (Spot)", "Short",
+          "Bid/Ask-Ratio Binance Spot, Tiefe 5–10 % vom Kurs. < −0,45 = viel mehr Verkaufsorders weiter weg → Short "
+          "(−1, 3 Tage). > 0,67 wird angezeigt, zählt aber nicht (im Test kein Long-Vorteil).",
+          "Hyblock 2 J. (4h): < −0,45 (87 Kerzen) · 1 Tag danach 57 % tiefer, Ø −0,6 % · 7 Tage 66 % tiefer, Ø −2,0 % "
+          "(alle: 52 % / −0,3 %) · > 0,67 (214 Kerzen): 1 Tag nur 43 % höher → kein Long-Signal."),
     Model("orderbuch_1d", "1d", "Orderbuch Tages-Ratio (Spot 0–10 %)", "Beide",
           "Bid/Ask-Ratio Binance Spot (0–10 % Tiefe), Tageskerze. Dein Filter: > +0,6 = starkes Long, < −0,45 = starkes "
           "Short. Gezählt wird ab > +0,4 (Long) bzw. < −0,2 (Short) UND zusätzlich 90-Tage-Perzentil < 10 – "
@@ -283,6 +305,122 @@ SAFE = [
      "Seit 2018 (Tage): 213 Tage · ACHTUNG: als Short historisch FALSCH – 30 Tage danach 70 % höher, Ø +18 % "
      "(Momentum). Nur als Warnzone gedacht, nicht als eigener Trade.", 2),
 ]
+
+
+P2P_PATHS = ("stablecoinPremiumP2P", "stablecoinP2PPremium", "p2pPremium", "stablecoinPremium", "usdcPremium")
+FUNDING_PATHS = ("fundingRate", "fundingRates", "predictedFundingRate")
+
+
+def _catalog_find(h: hb.Hyblock, pattern: str) -> list[str]:
+    import re
+    try:
+        js = h.get("catalog")
+    except Exception:  # noqa: BLE001
+        return []
+    found: list[str] = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+        elif isinstance(o, str) and len(o) < 60:
+            name = o.strip("/").split("/")[-1].split("?")[0]
+            if re.search(pattern, name, re.I):
+                found.append(name)
+    walk(js)
+    return list(dict.fromkeys(found))
+
+
+def _first_num(d: pd.DataFrame, prefer: tuple[str, ...]) -> pd.Series | None:
+    if d is None or d.empty:
+        return None
+    for n in prefer:
+        if n in d:
+            return pd.to_numeric(d[n], errors="coerce")
+    num = d.apply(pd.to_numeric, errors="coerce")
+    cols = [c for c in num.columns if num[c].notna().any()]
+    return num[cols[0]] if len(cols) == 1 else None
+
+
+def inputs_4h(bars: int = 1500, key: str | None = None, end: int | None = None) -> pd.DataFrame:
+    """4h-Daten für Jonas' Chart: USDC-P2P-Prämie, Funding, Bid/Ask 5–10 % Spot, Liq-Level-Anzahl-Delta.
+    Jedes Feld ist optional; attrs['info'] sagt, was gefunden wurde."""
+    h = hb.Hyblock(key)
+    end = end or int(time.time())
+    start = end - hb.TF_SECONDS["4h"] * bars
+    out, info = {}, {}
+    try:
+        tries = [
+            ("p2p", list(dict.fromkeys(_catalog_find(h, r"p2p") + list(P2P_PATHS))),
+             [dict(coin="usdc"), dict(stablecoin="usdc"), {}], ("usdc", "premium", "value", "p2pPremium")),
+            ("funding", list(FUNDING_PATHS), [dict(exchange=hb.PERP_EX), {}],
+             ("fundingRate", "predicted", "predictedFundingRate", "value", "rate")),
+        ]
+        for name, paths, plist, prefer in tries:
+            for path in paths:
+                for params in plist:
+                    try:
+                        d = _paged(h, path, "4h", start, end, **params)
+                    except Exception as exc:  # noqa: BLE001
+                        info[f"{name}:{path}"] = str(exc)[:80]
+                        continue
+                    v = _first_num(d, prefer)
+                    if v is not None and v.notna().any():
+                        out[name] = v
+                        info[name] = f"{path} {params}"
+                        break
+                    info[f"{name}:{path}"] = f"Felder: {list(d.columns)[:6]}"
+                if name in out:
+                    break
+        try:
+            d = _paged(h, "bidAskRatio", "4h", start, end, exchange=hb.SPOT_EX, depth="5,10", marketTypes="all",
+                       advanceFilter="none")
+            v = _num(d, ("bidAskRatio", "ratio", "value"))
+            if v is not None:
+                out["ba510"] = v
+        except Exception as exc:  # noqa: BLE001
+            info["ba510"] = str(exc)[:80]
+    finally:
+        h.close()
+    try:
+        lq = liqlevel_inputs("4h", bars, key, end)
+        if "count_delta" in lq:
+            out["count_delta"] = lq["count_delta"]
+    except Exception as exc:  # noqa: BLE001
+        info["liq"] = str(exc)[:80]
+    df = pd.DataFrame(out).sort_index()
+    df.attrs["info"] = info
+    return df
+
+
+def signals_4h(key: str, d: pd.DataFrame) -> pd.DataFrame:
+    """Signale der vier 4h-Modelle. Erwartet die Spalten aus inputs_4h (+ Kurse)."""
+    d = d.copy()
+    d["sig_long"], d["sig_short"] = False, False
+    if key == "p2p_4h" and "p2p" in d:
+        d["val"] = d["p2p"]
+        d["sig_long"] = d["p2p"] > 2.52
+    elif key == "funding_4h" and "funding" in d:
+        d["val"] = d["funding"]
+        d["sig_long"] = d["funding"] < -0.0125
+    elif key == "liqcount_4h" and "count_delta" in d:
+        d["val"] = d["count_delta"].fillna(0).cumsum()
+        d["sig_short"] = d["val"] > 110
+        d["sig_long"] = d["val"] < -56
+    elif key == "ob510_4h" and "ba510" in d:
+        d["val"] = d["ba510"]
+        d["sig_short"] = d["ba510"] < -0.45
+        d["info_long"] = d["ba510"] > 0.67
+    else:
+        d["val"] = np.nan
+    return d
+
+
+LINES_4H = {"p2p_4h": ((2.52, "green"),), "funding_4h": ((-0.0125, "green"),),
+            "liqcount_4h": ((110, "red"), (-56, "green")), "ob510_4h": ((0.67, "gray"), (-0.45, "red"))}
 
 
 def safe_trades(cvd: pd.DataFrame, px: pd.DataFrame, liq: pd.DataFrame | None = None,
@@ -730,13 +868,18 @@ WEIGHTS: dict[str, tuple[float, float, int]] = {
     "cvdrsi_1h": (0, 1, 12),
     "bodentop_1h": (2, 1, 1),         # Dauer-Zustand (Tageswert): Boden +2, Top −1 (Top im Test ohne Vorteil)
     "liqheat_1h": (1, 1, 12),
-    "flush_1h": (2, 0, 12),           # Panik-Ausverkauf → Bounce 1–3 Tage         # eigene Schätzung, noch ohne Langzeit-Test → 1 Punkt          # eigene Berechnung, noch ohne Langzeit-Test → 1 Punkt
+    "flush_1h": (2, 0, 12),
+    "p2p_4h": (1, 0, 6),              # 4h: hold in 4h-Kerzen (6 = 24 Std.)
+    "funding_4h": (1, 0, 6),
+    "liqcount_4h": (1, 1, 6),
+    "ob510_4h": (0, 1, 18),           # Panik-Ausverkauf → Bounce 1–3 Tage         # eigene Schätzung, noch ohne Langzeit-Test → 1 Punkt          # eigene Berechnung, noch ohne Langzeit-Test → 1 Punkt
     # Tag (Haltedauer in Tagen)
     "orderbuch_1d": (1, 1, 14),       # Bid/Ask-Ratio > +0,4 / < −0,2, Vorteil über Wochen
     "boden_1d": (2, 0, 30),           # Boden-Zone, stärkster Tages-Befund          # nur Short, noch ohne Langzeit-Test → 1 Punkt             # Regime-Wechsel; noch ohne Langzeit-Test → 1 Punkt       # Rot (Grün nur wenn eingeschaltet); hält lange an → nur 1 Punkt
 }
 EPISODIC = {"liqlevels_1h": 12, "cvdrsi_1h": 12, "liqheat_1h": 12}   # neue Phase erst nach 12 Std. ohne Signal
 THRESHOLD = 3          # kein Modell allein erreicht 3 Punkte → es braucht immer mindestens zwei Modelle
+THRESHOLD_4H = 2       # 4h hat nur vier 1-Punkt-Modelle → ±2 mit mind. zwei Modellen
 LONG_THRESHOLD_1H = 4  # Long im 1h braucht mehr (Long schlug im fallenden Markt zu früh zu)
 MIN_MODELS = 2
 

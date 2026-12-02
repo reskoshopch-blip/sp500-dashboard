@@ -322,13 +322,14 @@ def safe_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -
 
 SHORT = {"kapitulation_1h": "Kapitulation", "orderbuch_1h": "Orderbuch", "cvd_div_1h": "CVD-Div.",
          "liqlevels_1h": "Liq-Levels", "umr_1h": "Regime", "cvdrsi_1h": "CVD-RSI", "orderbuch_1d": "Orderbuch",
-         "boden_1d": "Boden-Zone", "bodentop_1h": "Boden & Top", "liqheat_1h": "Heatmap", "flush_1h": "Flush"}
+         "boden_1d": "Boden-Zone", "bodentop_1h": "Boden & Top", "liqheat_1h": "Heatmap", "flush_1h": "Flush", "p2p_4h": "P2P-Prämie", "funding_4h": "Funding", "liqcount_4h": "Liq-Anzahl", "ob510_4h": "Orderbuch 5–10 %"}
 VIEWS = {"kapitulation_1h": lambda m, c: kapitulation_view(m, c), "orderbuch_1h": lambda m, c: orderbuch_view(m, c),
          "cvd_div_1h": lambda m, c: cvd_view(m, c), "liqlevels_1h": lambda m, c: liqlevel_view(m, c),
          "umr_1h": lambda m, c: umr_view(m, c), "cvdrsi_1h": lambda m, c: cvdrsi_view(m, c),
          "orderbuch_1d": lambda m, c: orderbuch_day_view(m, c), "boden_1d": lambda m, c: boden_view(m, c),
          "bodentop_1h": lambda m, c: bodentop_view(m, c), "liqheat_1h": lambda m, c: heatmap_view(m, c),
-         "flush_1h": lambda m, c: flush_view(m, c)}
+         "flush_1h": lambda m, c: flush_view(m, c),
+         **{k: (lambda m, c: view_4h(m, c)) for k in ("p2p_4h", "funding_4h", "liqcount_4h", "ob510_4h")}}
 
 
 def timeframe_tab(tf: str) -> None:
@@ -343,10 +344,12 @@ def timeframe_tab(tf: str) -> None:
         st.info("Für diese Zeiteinheit sind noch keine Modelle eingetragen.")
         return
     ctx = {"replay": False, "cut": None, "future": True}
-    if tf == "1h":
-        ctx["replay"] = st.toggle("⏪ Replay – zurück in die Vergangenheit (gilt für alle Modelle)", key="ks_replay")
+    if tf in ("1h", "4h"):
+        pre = "ks" if tf == "1h" else f"ks{tf}"
+        ctx["replay"] = st.toggle("⏪ Replay – zurück in die Vergangenheit (gilt für alle Modelle)",
+                                  key=f"{pre}_replay" if tf != "1h" else "ks_replay")
         if ctx["replay"]:
-            ctx["cut"], ctx["future"] = replay_controls()
+            ctx["cut"], ctx["future"] = replay_controls(pre)
     # Reiter: Konsens + ein Reiter je Modell → am Handy nach links/rechts wischen
     tabs = st.tabs(["🧭 Konsens"] + [f"{i + 1} · {SHORT.get(m.key, m.name)}" for i, m in enumerate(models)])
     for tab, m in zip(tabs[1:], models):
@@ -365,10 +368,11 @@ def konsens_view(ctx: dict, tf: str = "1h") -> None:
     daily = tf == "1d"
     st.subheader("🧭 Konsens")
     filt = False
-    if not daily:
+    if tf == "1h":
         filt = st.toggle("Long-Filter: ab +4 Punkten UND Kurs bestätigt (kein neues 24-Std.-Tief seit 3 Std., "
                          "über 12-Std.-EMA)", value=True, key="ks_long_filter")
-    d = ks.konsens_score(ctx.get("series", {}), ctx.get("liq_green", False),
+    thr = ks.THRESHOLD_4H if tf == "4h" else ks.THRESHOLD
+    d = ks.konsens_score(ctx.get("series", {}), ctx.get("liq_green", False), threshold=thr,
                          long_threshold=ks.LONG_THRESHOLD_1H if filt else None, confirm_long=filt)
     if d.empty or "close" not in d:
         st.info("Noch keine Modell-Daten für den Konsens.")
@@ -445,7 +449,7 @@ def konsens_chart(d: pd.DataFrame, mode: str, tf: str = "1h", long_line: float =
                                line_width=0, layer="below"))
     colors = {"kapitulation_1h": "#26d9b0", "orderbuch_1h": "#8fa3d6", "cvd_div_1h": "#fab219",
               "liqlevels_1h": "#ef5350", "umr_1h": "#c77dff", "cvdrsi_1h": "#4fc3f7",
-              "orderbuch_1d": "#8fa3d6", "boden_1d": "#26d9b0", "bodentop_1h": "#26d9b0", "liqheat_1h": "#ff8a65", "flush_1h": "#00e5ff"}
+              "orderbuch_1d": "#8fa3d6", "boden_1d": "#26d9b0", "bodentop_1h": "#26d9b0", "liqheat_1h": "#ff8a65", "flush_1h": "#00e5ff", "p2p_4h": "#26d9b0", "funding_4h": "#fab219", "liqcount_4h": "#e5534b", "ob510_4h": "#8fa3d6"}
     names = {m.key: m.name.split(" (")[0] for m in ks.MODELS}
     for k in ks.WEIGHTS:                                     # gestapelt: wer liefert die Punkte?
         if f"p_{k}" in d:
@@ -1203,6 +1207,115 @@ def flush_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) 
     fig.update_yaxes(title_text="Orders", row=3, col=1)
     fig.update_xaxes(rangeslider_visible=False)
     base_layout(fig, mode, "BTC 1h – grün = Flush (Long-Liqs + Market Orders extrem, Kurs −3 % in 24 h)", height=680)
+    fig.update_layout(bargap=0, shapes=list(fig.layout.shapes) + shapes)
+    return fig
+
+
+@st.cache_data(ttl=900, max_entries=4, show_spinner=False)
+def _in4h(bars: int, bucket: int):
+    return _guard(ks.inputs_4h, bars, hb.api_key())
+
+
+@st.cache_data(ttl=3600, max_entries=10, show_spinner=False)
+def _in4h_end(bars: int, end_s: int):
+    return _guard(ks.inputs_4h, bars, hb.api_key(), end_s)
+
+
+def view_4h(m: ks.Model, ctx: dict) -> int | None:
+    idx = [x.key for x in ks.models_for("4h")].index(m.key) + 1
+    st.subheader(f"4h · Modell {idx} · {m.name}")
+    st.caption(m.rule)
+    if not hb.api_key():
+        st.info("Braucht den Hyblock-Schlüssel.")
+        return None
+    replay, cut, show_future = ctx["replay"], ctx["cut"], ctx["future"]
+    with st.spinner("Lade 4h-Kerzen und Hyblock-Daten …"):
+        if replay:
+            end_s = min(int(cut.timestamp()) + 7 * 86400, int(time.time()))
+            kl, e1 = _klines_end("4h", 300, end_s * 1000)
+            inp, e2 = _in4h_end(1500, end_s)
+        else:
+            kl, e1 = _klines("4h", 300, int(time.time() // 900))
+            inp, e2 = _in4h(1500, int(time.time() // 900))
+    if e1 or kl is None or kl.empty:
+        st.error(f"Binance-Kurse nicht abrufbar: {e1}")
+        return None
+    if e2 or inp is None:
+        st.error(f"Hyblock nicht abrufbar: {e2}")
+        return None
+    px = kl.copy()
+    px["ts"] = pd.to_datetime(px["ts"], utc=True)
+    px = px.set_index("ts")[["open", "high", "low", "close"]]
+    full = ks.signals_4h(m.key, px.join(inp, how="left"))
+    if full["val"].isna().all():
+        st.warning("Diese Hyblock-Daten liefert die API gerade nicht (Endpunkt-Name unbekannt). Schick mir einen "
+                   f"Screenshot davon: {str(getattr(inp, 'attrs', {}).get('info', ''))[:300]}")
+        return None
+    d, future = _cut(full, replay, cut)
+    if d.empty:
+        st.warning("Für diesen Zeitpunkt gibt es keine Daten.")
+        return None
+    hold = ks.WEIGHTS[m.key][2]
+    lon, sho = bool(d["sig_long"].tail(hold).any()), bool(d["sig_short"].tail(hold).any())
+    vote = 1 if lon else (-1 if sho else None)
+    last = d["val"].dropna().iloc[-1] if d["val"].notna().any() else np.nan
+    txt = f"Wert jetzt {last:.4g} · Stand {d.index[-1].tz_convert('Europe/Zurich'):%d.%m. %H:%M}"
+    if vote == 1:
+        st.success(f"**🟢 LONG (zählt +1)** · {txt}")
+    elif vote == -1:
+        st.error(f"**🔴 SHORT (zählt −1)** · {txt}")
+    elif "info_long" in d and bool(d["info_long"].iloc[-1]):
+        st.info(f"**⚪ Viele Bids (> 0,67) – nur Info, zählt nicht** · {txt}")
+    else:
+        st.info(f"**⚪ Neutral** · {txt}")
+    span = st.radio("Zeitraum", ["30 Tage", "90 Tage", "Alles"], index=1, horizontal=True, key=f"ks4_span_{m.key}")
+    view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
+    plot(chart_4h(view, m, theme_mode(), future.head(42) if (replay and show_future) else None),
+         key=f"ks4_chart_{m.key}")
+    st.markdown("##### Test")
+    st.caption("**Hyblock, 2 Jahre:** " + m.tested)
+    rows = []
+    for col, side, nm in (("sig_long", "Long", "🟢 Long"), ("sig_short", "Short", "🔴 Short")):
+        if d[col].any():
+            for r in ks.evaluate(d[col], d["close"], d["high"], d["low"], horizons=(6, 18, 42), side=side):
+                rows.append({"Signal": nm, **r})
+    if rows:
+        ev = pd.DataFrame(rows)
+        ev["Horizont"] = ev["Horizont"].map({"6 Kerze(n)": "1 Tag", "18 Kerze(n)": "3 Tage",
+                                             "42 Kerze(n)": "7 Tage"}).fillna(ev["Horizont"])
+        st.caption(f"Mit den geladenen Daten ({len(d)} Kerzen ≈ {len(d) / 6:.0f} Tage), Horizont in 4h-Kerzen: "
+                   "6 = 1 Tag, 18 = 3 Tage, 42 = 7 Tage.")
+        st.dataframe(ev, hide_index=True, width="stretch", key=f"ks4_ev_{m.key}",
+                     column_config={k: PCT for k in ev.columns if k not in ("Signal", "Horizont", "Signale")})
+    else:
+        st.caption("Im geladenen Zeitraum kein Signal.")
+    ctx.setdefault("series", {})[m.key] = d
+    return vote
+
+
+def chart_4h(d: pd.DataFrame, m: ks.Model, mode: str, future: pd.DataFrame | None = None) -> go.Figure:
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.62, 0.38])
+    fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
+                                 name="BTCUSDT", increasing_line_color=GREEN, decreasing_line_color=RED), row=1, col=1)
+    if future is not None and len(future):
+        fig.add_trace(go.Candlestick(x=future.index, open=future["open"], high=future["high"], low=future["low"],
+                                     close=future["close"], name="danach (Zukunft)", opacity=0.45,
+                                     increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"), row=1, col=1)
+        fig.add_vline(x=d.index[-1], line=dict(color="#fab219", width=2, dash="dash"))
+    v = d["val"]
+    fig.add_trace(go.Bar(x=d.index, y=v, name=SHORT.get(m.key, m.name),
+                         marker_color=np.where(v >= 0, "#7fd8b0", "#f19a99")), row=2, col=1)
+    cmap = {"green": GREEN, "red": RED, "gray": "#9e9e9e"}
+    for y, c in ks.LINES_4H.get(m.key, ()):
+        fig.add_hline(y=y, line=dict(color=cmap[c], dash="dash", width=1.2), row=2, col=1)
+    shapes = []
+    for col, c in (("sig_long", GREEN), ("sig_short", RED)):
+        for t in d.index[d[col].fillna(False).astype(bool)]:
+            shapes.append(dict(type="rect", xref="x", yref="paper", x0=t - pd.Timedelta(hours=2),
+                               x1=t + pd.Timedelta(hours=2), y0=0, y1=1, fillcolor=c, opacity=0.35,
+                               line_width=0, layer="below"))
+    fig.update_xaxes(rangeslider_visible=False)
+    base_layout(fig, mode, f"BTC 4h – {m.name}: grün = Long, rot = Short (gestrichelt = deine Schwellen)", height=620)
     fig.update_layout(bargap=0, shapes=list(fig.layout.shapes) + shapes)
     return fig
 

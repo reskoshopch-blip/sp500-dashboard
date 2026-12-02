@@ -322,6 +322,7 @@ def test_model6_short_only_and_common_period():
     import pandas as pd
     from src.crypto import konsens as ks
     assert ks.SLOTS["1h"] == 9 and len(ks.models_for("1h")) == 9
+    assert len(ks.models_for("4h")) == 4
     idx = pd.date_range("2026-01-01", periods=50, freq="h", tz="UTC")
     base = pd.DataFrame({"close": 100.0, "high": 101.0, "low": 99.0}, index=idx)
     m6 = base.assign(sig_long=False, sig_short=False)
@@ -506,3 +507,22 @@ def test_safe_trades_boden_top_zones():
     assert d.loc["2026-01-11 03:00", "safe_boden"] and not d.loc["2026-01-10 03:00", "safe_boden"]
     assert d.loc["2026-01-21 03:00", "safe_top"]
     assert len(ks.SAFE) == 7
+
+
+def test_signals_4h():
+    import numpy as np
+    import pandas as pd
+    from src.crypto import konsens as ks
+    idx = pd.date_range("2026-01-01", periods=10, freq="4h", tz="UTC")
+    d = pd.DataFrame({"close": 1.0, "p2p": [0, 3, 0, 0, 0, 0, 0, 0, 0, 0], "funding": -0.02,
+                      "count_delta": [0, 60, 60, 0, 0, -100, -100, 0, 0, 0],
+                      "ba510": [0.7, -0.5, 0, 0, 0, 0, 0, 0, 0, 0]}, index=idx)
+    assert ks.signals_4h("p2p_4h", d)["sig_long"].tolist()[:2] == [False, True]
+    assert ks.signals_4h("funding_4h", d)["sig_long"].all()
+    lc = ks.signals_4h("liqcount_4h", d)
+    assert lc["sig_short"].iloc[2] and lc["sig_long"].iloc[6]           # Summe 120 → Short, −80 → Long
+    ob = ks.signals_4h("ob510_4h", d)
+    assert ob["sig_short"].iloc[1] and not ob["sig_long"].any() and ob["info_long"].iloc[0]
+    k = ks.konsens_score({"p2p_4h": ks.signals_4h("p2p_4h", d), "funding_4h": ks.signals_4h("funding_4h", d)},
+                         threshold=ks.THRESHOLD_4H)
+    assert k["kons_long"].iloc[1]
