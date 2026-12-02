@@ -317,7 +317,7 @@ def test_cvd_rsi_variant_e_size_buckets():
     assert d["re_short"].iloc[85:100].any() and not d["re_long"].iloc[85:100].any()   # Kleine tief, Wale hoch → Short
 
 
-def test_model6_both_sides_and_common_period():
+def test_model6_short_only_and_common_period():
     import pandas as pd
     from src.crypto import konsens as ks
     assert ks.SLOTS["1h"] == 6 and len(ks.models_for("1h")) == 6
@@ -327,7 +327,8 @@ def test_model6_both_sides_and_common_period():
     m6.loc[idx[10:30], "sig_short"] = True
     m6.loc[idx[40], "sig_long"] = True
     d = ks.konsens_score({"cvdrsi_1h": m6})
-    assert d.loc[idx[10], "score"] == -1 and d.loc[idx[22], "score"] == 0 and d.loc[idx[40], "score"] == 1
+    assert d.loc[idx[10], "score"] == -1 and d.loc[idx[22], "score"] == 0 and d.loc[idx[40], "score"] == 0
+    assert ks.WEIGHTS["cvdrsi_1h"][0] == 0
     # gemeinsamer Zeitraum: ein Modell mit längerer Historie verlängert den Konsens nicht
     long_idx = pd.date_range("2025-12-01", periods=1000, freq="h", tz="UTC")
     cvd = pd.DataFrame({"close": 100.0, "high": 101.0, "low": 99.0, "sig_long": False, "sig_short": False},

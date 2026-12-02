@@ -235,7 +235,7 @@ def konsens_view(ctx: dict, tf: str = "1h") -> None:
     else:
       st.caption("Punkte: Kapitulation +1 (12 h aktiv) · Orderbuch ±1 (4 h) · CVD-Divergenz ±2 (24 h) · "
                "Liquidation-Levels rot −1 / grün +1 nur wenn eingeschaltet (24 h ab Beginn einer Phase) · "
-               "Momentum-Regime ±1 beim Wechsel (12 h) · CVD-RSI Kleine/Wale ±1 (12 h ab Phasenbeginn). Neutral = 0. "
+               "Momentum-Regime ±1 beim Wechsel (12 h) · CVD-RSI Kleine/Wale −1 nur Short (12 h ab Phasenbeginn). Neutral = 0. "
                "Kein Modell erreicht allein ±3 – es braucht immer mindestens zwei.")
     opts = ["1 Jahr", "3 Jahre", "Alles"] if daily else ["7 Tage", "30 Tage", "Alles"]
     span = st.radio("Zeitraum", opts, index=2 if daily else 1, horizontal=True, key=f"ks_span_k_{tf}")
@@ -450,7 +450,7 @@ CVD_VARIANTS = {
     "B · Swing-Divergenz (neues 48-h-Hoch/Tief, Wal-CVD bestätigt nicht)": ("sw_long", "sw_short"),
     "C · Wale gegen Kleine (nur Info)": ("wr_long", "wr_short"),
     "D · CVD-RSI: Spot vs. Gesamtmarkt (70/30)": ("rd_long", "rd_short"),
-    "E · CVD-RSI Kleine vs. Wale (= Modell 6, nur Anzeige)": ("re_long", "re_short"),
+    "E · CVD-RSI Kleine vs. Wale (Short = Modell 6, nur Anzeige)": ("re_long", "re_short"),
 }
 
 
@@ -809,9 +809,8 @@ def cvdrsi_view(m: ks.Model, ctx: dict) -> int | None:
     px["ts"] = pd.to_datetime(px["ts"], utc=True)
     raw = raw.join(px.set_index("ts")[["open", "high", "low", "close"]], how="inner")
     d = ks.cvd_divergenz(raw, raw["close"], raw["low"], raw["high"])
-    d = d.assign(sig_short=d["re_short"], sig_long=d["re_long"])
+    d = d.assign(sig_short=d["re_short"], sig_long=False)
     d["sig_red"] = _episodes(d["sig_short"], 12)
-    d["sig_green"] = _episodes(d["sig_long"], 12)
     full, future = d, pd.DataFrame()
     if replay:
         future, d = d[d.index > cut], d[d.index <= cut]
@@ -819,12 +818,10 @@ def cvdrsi_view(m: ks.Model, ctx: dict) -> int | None:
             st.warning("Für diesen Zeitpunkt gibt es keine Daten.")
             return None
     last = d.iloc[-1]
-    vote = -1 if last["sig_short"] else (1 if last["sig_long"] else None)
+    vote = -1 if last["sig_short"] else None
     rtxt = f"RSI Kleine {last['rsi_retail']:.0f} · RSI Wale {last['rsi_whale']:.0f}"
     if vote == -1:
         st.error(f"**🔴 SHORT – Kleine RSI tief, Wale RSI hoch** · {rtxt}")
-    elif vote == 1:
-        st.success(f"**🟢 LONG – Kleine RSI hoch, Wale RSI tief** · {rtxt}")
     else:
         st.info(f"**⚪ Kein Signal** · {rtxt}")
     span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=1, horizontal=True, key="ks_span6")
@@ -833,7 +830,7 @@ def cvdrsi_view(m: ks.Model, ctx: dict) -> int | None:
     st.markdown("##### Test")
     st.caption(m.tested)
     rows = []
-    for col, side, nm in (("sig_green", "Long", "🟢 Long"), ("sig_red", "Short", "🔴 Short")):
+    for col, side, nm in (("sig_red", "Short", "🔴 Short"),):
         for r in ks.evaluate(d[col], d["close"], d["high"], d["low"], horizons=(4, 12, 24, 72), side=side):
             rows.append({"Signal": nm, **r})
     ev = pd.DataFrame(rows)
@@ -841,7 +838,6 @@ def cvdrsi_view(m: ks.Model, ctx: dict) -> int | None:
     st.dataframe(ev, hide_index=True, width="stretch", key="ks_cvdrsi_ev",
                  column_config={k: PCT for k in ev.columns if k not in ("Signal", "Horizont", "Signale")})
     if replay:
-        signal_table(full, d, cut, show_future, "sig_green", "Long", "ks_t11")
         signal_table(full, d, cut, show_future, "sig_red", "Short", "ks_t10")
     ctx.setdefault("series", {})[m.key] = d
     return vote
@@ -853,7 +849,7 @@ def cvdrsi_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None)
                                  name="BTCUSDT", increasing_line_color=GREEN, decreasing_line_color=RED), row=1, col=1)
     shapes = [dict(type="rect", xref="x", yref="paper", x0=t - pd.Timedelta(minutes=40),
                    x1=t + pd.Timedelta(minutes=40), y0=0, y1=1, fillcolor=c, opacity=0.55, line_width=0,
-                   layer="below") for col, c in (("sig_green", GREEN), ("sig_red", RED)) for t in d.index[d[col]]]
+                   layer="below") for col, c in (("sig_red", RED),) for t in d.index[d[col]]]
     for r, col, nm, c in ((2, "rsi_retail", "CVD-RSI Kleine 0–10k", "#4fc3f7"),
                           (3, "rsi_whale", "CVD-RSI Wale 100k–10M", "#ff8a65")):
         fig.add_trace(go.Scatter(x=d.index, y=d[col], name=nm, line=dict(color=c, width=1.2)), row=r, col=1)
@@ -867,7 +863,7 @@ def cvdrsi_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None)
                                      increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"), row=1, col=1)
         fig.add_vline(x=d.index[-1], line=dict(color="#fab219", width=2, dash="dash"))
     fig.update_xaxes(rangeslider_visible=False)
-    base_layout(fig, mode, "BTC 1h – grün = Kleine RSI > 70 & Wale < 30 (Long), rot = Kleine < 30 & Wale > 70 (Short)", height=820)
+    base_layout(fig, mode, "BTC 1h – rot = Kleine RSI < 30 & Wale RSI > 70 (Short)", height=820)
     fig.update_layout(legend=dict(orientation="h", y=-0.06), shapes=list(fig.layout.shapes) + shapes)
     return fig
 

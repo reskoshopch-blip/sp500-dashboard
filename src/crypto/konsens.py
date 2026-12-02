@@ -74,9 +74,10 @@ MODELS: list[Model] = [
           "Noch kein 2-Jahres-Test: Hyblock kann den Indikator nicht berechnen und lange Binance-Kerzen sind von hier aus "
           "nicht abrufbar. Test-Tabelle unten mit den geladenen ~100 Tagen. Früherer Test auf der alten Seite: als "
           "Einstieg zusammen mit einem Liquiditäts-Sweep Long +0,27 R, Short mit Trendfilter +0,41 R je Trade (2R-Ziel)."),
-    Model("cvdrsi_1h", "1h", "CVD-RSI Kleine vs. Wale", "Beide",
-          "RSI(14) des kumulierten Volume Delta (Binance Perp). 🟢 Long: Kleine 0–10k > 70 UND Wale 100k–10M < 30. "
-          "🔴 Short: Kleine < 30 UND Wale > 70 (so an den Hochs auf deinem Chart). Pro Phase ein Signal (12 Std. Pause).",
+    Model("cvdrsi_1h", "1h", "CVD-RSI Kleine vs. Wale", "Short",
+          "RSI(14) des kumulierten Volume Delta (Binance Perp). 🔴 Short: Kleine 0–10k < 30 UND Wale 100k–10M > 70 "
+          "(so an den Hochs auf deinem Chart). Nur Short – die Long-Seite sass meist mitten im Abwärtstrend. "
+          "Pro Phase ein Signal (12 Std. Pause).",
           "Eigene Berechnung aus dem Hyblock-Volume-Delta – nicht identisch mit Hyblocks «Cumulative CVD RSI» (dessen "
           "Formel ist nicht offen). Noch kein Langzeit-Test (Hyblocks Backtest kann den RSI nicht auf den kumulierten "
           "CVD legen) → zählt nur 1 Punkt. Test-Tabelle unten mit den geladenen ~2 Monaten."),
@@ -448,7 +449,7 @@ WEIGHTS: dict[str, tuple[float, float, int]] = {
     "cvd_div_1h": (2, 2, 24),         # stärkstes Modell, 1–3 Tage
     "liqlevels_1h": (1, 1, 24),
     "umr_1h": (1, 1, 12),
-    "cvdrsi_1h": (1, 1, 12),          # eigene Berechnung, noch ohne Langzeit-Test → 1 Punkt
+    "cvdrsi_1h": (0, 1, 12),          # eigene Berechnung, noch ohne Langzeit-Test → 1 Punkt
     # Tag (Haltedauer in Tagen)
     "orderbuch_1d": (1, 1, 14),       # Bid/Ask-Ratio > +0,4 / < −0,2, Vorteil über Wochen
     "boden_1d": (2, 0, 30),           # Boden-Zone, stärkster Tages-Befund          # nur Short, noch ohne Langzeit-Test → 1 Punkt             # Regime-Wechsel; noch ohne Langzeit-Test → 1 Punkt       # Rot (Grün nur wenn eingeschaltet); hält lange an → nur 1 Punkt
