@@ -1216,12 +1216,12 @@ def flush_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) 
 
 
 @st.cache_data(ttl=900, max_entries=4, show_spinner=False)
-def _in4h5(bars: int, bucket: int):
+def _in4h6(bars: int, bucket: int):
     return _guard(ks.inputs_4h, bars, hb.api_key())
 
 
 @st.cache_data(ttl=3600, max_entries=10, show_spinner=False)
-def _in4h5_end(bars: int, end_s: int):
+def _in4h6_end(bars: int, end_s: int):
     return _guard(ks.inputs_4h, bars, hb.api_key(), end_s)
 
 
@@ -1237,10 +1237,10 @@ def view_4h(m: ks.Model, ctx: dict) -> int | None:
         if replay:
             end_s = min(int(cut.timestamp()) + 7 * 86400, int(time.time()))
             kl, e1 = _klines_end("4h", 300, end_s * 1000)
-            inp, e2 = _in4h5_end(1500, end_s)
+            inp, e2 = _in4h6_end(1500, end_s)
         else:
             kl, e1 = _klines("4h", 300, int(time.time() // 900))
-            inp, e2 = _in4h5(1500, int(time.time() // 900))
+            inp, e2 = _in4h6(1500, int(time.time() // 900))
     if e1 or kl is None or kl.empty:
         st.error(f"Binance-Kurse nicht abrufbar: {e1}")
         return None
@@ -1268,7 +1268,9 @@ def view_4h(m: ks.Model, ctx: dict) -> int | None:
         if "count_cum_hb" in full and full["count_cum_hb"].notna().any():
             st.caption(f"✅ Hyblocks eigene Linie «Delta Cumulative»: {info.get('liqcum', '')}")
         else:
-            st.caption("⚠️ Hyblocks kumulierte Linie nicht gefunden – Annäherung (eigene Summe ab Datenbeginn, ~3 Jahre).")
+            eich = info.get("liqcum_eich", "")
+            st.caption("Hyblock bietet «Delta Cumulative» nicht als Zeitreihe an → Summe des Liq-Level-Anzahl-Deltas, "
+                       + (f"an deinem Chart {eich}." if eich else "noch nicht geeicht (Bezugskerze fehlt)."))
             with st.expander("Details (für Claude)"):
                 st.code("\n\n".join(f"{k}:\n{v}" for k, v in info.items() if k.startswith("liqcum"))[:3000]
                         or "keine Infos")

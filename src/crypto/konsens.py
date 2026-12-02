@@ -389,8 +389,8 @@ def _p2p_param_sets(h: hb.Hyblock, path: str) -> list[dict]:
     return out
 
 
-CUM_PATHS = ("cumulativeLiqLevel", "cumulativeLiqLevels", "liqLevelsCountCumulative", "cumulativeLiqLevelCount",
-             "liquidationLevelsCumulative")
+CUM_PATHS = ()   # getestet: cumulativeLiqLevel ist nur eine Momentaufnahme (keine Zeitreihe), Rest gibt es nicht
+CUM_REF_TIME, CUM_REF_VALUE = "2026-12-02 12:00", -50   # Ablesung aus Jonas' Hyblock-Chart (4h-Kerze)
 CUM_ANCHOR = None   # None = so weit zurück wie Hyblock erlaubt (~3 Jahre); Hyblocks «Lookback 0» summiert ab Datenbeginn
 
 
@@ -475,7 +475,14 @@ def inputs_4h(bars: int = 1500, key: str | None = None, end: int | None = None) 
         if "count_delta" in lq:
             cd = lq["count_delta"]
             out["count_delta"] = cd
-            out["count_cum"] = cd[cd.index >= pd.Timestamp(anchor, unit="s", tz="UTC")].fillna(0).cumsum()
+            cum = cd[cd.index >= pd.Timestamp(anchor, unit="s", tz="UTC")].fillna(0).cumsum()
+            # Hyblock summiert ab seinem Datenbeginn (vor unserem 3-Jahres-Fenster) → konstanter Versatz.
+            # Einmal an Jonas' Chart geeicht: Wert CUM_REF_VALUE zum Zeitpunkt CUM_REF_TIME.
+            ref = pd.Timestamp(CUM_REF_TIME, tz="UTC")
+            if ref in cum.index:
+                cum = cum + (CUM_REF_VALUE - cum.loc[ref])
+                info["liqcum_eich"] = f"geeicht: {CUM_REF_VALUE} am {CUM_REF_TIME} UTC"
+            out["count_cum"] = cum
     except Exception as exc:  # noqa: BLE001
         info["liq"] = str(exc)[:80]
     df = pd.DataFrame(out).sort_index()
