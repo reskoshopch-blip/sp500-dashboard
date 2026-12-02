@@ -388,8 +388,8 @@ def konsens_view(ctx: dict, tf: str = "1h") -> None:
     head = (f"🟢 KONSENS LONG · Punkte {last['score']:+g}" if last["kons_long"] else
             f"🔴 KONSENS SHORT · Punkte {last['score']:+g}" if last["kons_short"] else
             f"⚪ Kein Konsens · Punkte {last['score']:+g}")
-    rule = (f"Long ab +{ks.LONG_THRESHOLD_1H} + Kurs-Bestätigung, Short ab −{ks.THRESHOLD}" if filt
-            else f"ab ±{ks.THRESHOLD}")
+    rule = (f"Long ab +{ks.LONG_THRESHOLD_1H} + Kurs-Bestätigung, Short ab −{thr}" if filt
+            else f"ab ±{thr}")
     wait = (" · ⏳ Punkte reichen, aber der Kurs bestätigt noch nicht" if filt and not last["kons_long"]
             and last["score"] >= ks.LONG_THRESHOLD_1H and last["n_long"] >= ks.MIN_MODELS else "")
     (st.success if last["kons_long"] else st.error if last["kons_short"] else st.info)(
@@ -397,6 +397,9 @@ def konsens_view(ctx: dict, tf: str = "1h") -> None:
     if daily:
         st.caption("Punkte: Orderbuch-Tagesratio ±1 (14 Tage aktiv) · Boden-Zone +2 (30 Tage). Grün braucht beide "
                    "(≥ +3, 2 Modelle) – Rot ist im Tag noch nicht möglich, weil es kein getestetes Short-Modell gibt.")
+    elif tf == "4h":
+        st.caption("Punkte (4h): USDC-P2P-Prämie +1 (24 h) · Funding negativ +1 (3 Tage) · Liq-Levels Anzahl "
+                   "±1 (24 h) · Orderbuch 5–10 % −1 (3 Tage). Konsens ab ±2 mit mind. zwei Modellen.")
     else:
       st.caption("Punkte: Kapitulation +1 (12 h aktiv) · Orderbuch ±1 (4 h) · CVD-Divergenz ±2 (24 h) · "
                "Liquidation-Levels rot −1 / grün +1 nur wenn eingeschaltet (24 h ab Beginn einer Phase) · "
@@ -407,11 +410,11 @@ def konsens_view(ctx: dict, tf: str = "1h") -> None:
     span = st.radio("Zeitraum", opts, index=2 if daily else 1, horizontal=True, key=f"ks_span_k_{tf}")
     days = (365 * int(span[0])) if (daily and span != "Alles") else (int(span.split()[0]) if span != "Alles" else 0)
     view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=days)]
-    plot(konsens_chart(view, theme_mode(), tf, ks.LONG_THRESHOLD_1H if filt else ks.THRESHOLD),
+    plot(konsens_chart(view, theme_mode(), tf, ks.LONG_THRESHOLD_1H if filt else thr, thr),
          key=f"ks_kons_chart_{tf}")
     rows = []
     gap = 5 if daily else 12
-    hz = (7, 30, 90) if daily else (4, 24, 72)
+    hz = (7, 30, 90) if daily else ((6, 18, 42) if tf == "4h" else (4, 24, 72))
     starts_l, starts_s = _episodes(d["kons_long"], gap), _episodes(d["kons_short"], gap)
     sets = [(starts_l, "Long", "🟢 Konsens Long" + (" (mit Filter)" if filt else ""))]
     if filt:
@@ -431,7 +434,8 @@ def konsens_view(ctx: dict, tf: str = "1h") -> None:
     st.divider()
 
 
-def konsens_chart(d: pd.DataFrame, mode: str, tf: str = "1h", long_line: float = ks.THRESHOLD) -> go.Figure:
+def konsens_chart(d: pd.DataFrame, mode: str, tf: str = "1h", long_line: float = ks.THRESHOLD,
+                  short_line: float = ks.THRESHOLD) -> go.Figure:
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.68, 0.32])
     if "open" in d:
         fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
@@ -457,7 +461,7 @@ def konsens_chart(d: pd.DataFrame, mode: str, tf: str = "1h", long_line: float =
                                  marker_color=colors.get(k, "#8a8a8a")), row=2, col=1)
     fig.add_trace(go.Scatter(x=d.index, y=d["score"], name="Summe",
                              line=dict(color="#ffffff" if mode == "dark" else "#333333", width=1.2)), row=2, col=1)
-    for y in (long_line, -ks.THRESHOLD):
+    for y in (long_line, -short_line):
         fig.add_hline(y=y, line=dict(color=GREEN if y > 0 else RED, dash="dash", width=1), row=2, col=1)
     fig.update_yaxes(title_text="Punkte", row=2, col=1)
     fig.update_xaxes(rangeslider_visible=False)
@@ -1212,12 +1216,12 @@ def flush_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) 
 
 
 @st.cache_data(ttl=900, max_entries=4, show_spinner=False)
-def _in4h4(bars: int, bucket: int):
+def _in4h5(bars: int, bucket: int):
     return _guard(ks.inputs_4h, bars, hb.api_key())
 
 
 @st.cache_data(ttl=3600, max_entries=10, show_spinner=False)
-def _in4h4_end(bars: int, end_s: int):
+def _in4h5_end(bars: int, end_s: int):
     return _guard(ks.inputs_4h, bars, hb.api_key(), end_s)
 
 
@@ -1233,10 +1237,10 @@ def view_4h(m: ks.Model, ctx: dict) -> int | None:
         if replay:
             end_s = min(int(cut.timestamp()) + 7 * 86400, int(time.time()))
             kl, e1 = _klines_end("4h", 300, end_s * 1000)
-            inp, e2 = _in4h4_end(1500, end_s)
+            inp, e2 = _in4h5_end(1500, end_s)
         else:
             kl, e1 = _klines("4h", 300, int(time.time() // 900))
-            inp, e2 = _in4h4(1500, int(time.time() // 900))
+            inp, e2 = _in4h5(1500, int(time.time() // 900))
     if e1 or kl is None or kl.empty:
         st.error(f"Binance-Kurse nicht abrufbar: {e1}")
         return None
@@ -1264,7 +1268,7 @@ def view_4h(m: ks.Model, ctx: dict) -> int | None:
         if "count_cum_hb" in full and full["count_cum_hb"].notna().any():
             st.caption(f"✅ Hyblocks eigene Linie «Delta Cumulative»: {info.get('liqcum', '')}")
         else:
-            st.caption("⚠️ Hyblocks kumulierte Linie nicht gefunden – Annäherung (eigene Summe ab 1.11.2025).")
+            st.caption("⚠️ Hyblocks kumulierte Linie nicht gefunden – Annäherung (eigene Summe ab Datenbeginn, ~3 Jahre).")
             with st.expander("Details (für Claude)"):
                 st.code("\n\n".join(f"{k}:\n{v}" for k, v in info.items() if k.startswith("liqcum"))[:3000]
                         or "keine Infos")

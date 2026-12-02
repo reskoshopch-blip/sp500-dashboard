@@ -391,7 +391,7 @@ def _p2p_param_sets(h: hb.Hyblock, path: str) -> list[dict]:
 
 CUM_PATHS = ("cumulativeLiqLevel", "cumulativeLiqLevels", "liqLevelsCountCumulative", "cumulativeLiqLevelCount",
              "liquidationLevelsCumulative")
-CUM_ANCHOR = "2025-11-01"   # Start der Summe – wie der Beginn von Jonas' Hyblock-Chart (dort «Cumulative»)
+CUM_ANCHOR = None   # None = so weit zurück wie Hyblock erlaubt (~3 Jahre); Hyblocks «Lookback 0» summiert ab Datenbeginn
 
 
 def inputs_4h(bars: int = 1500, key: str | None = None, end: int | None = None) -> pd.DataFrame:
@@ -468,13 +468,14 @@ def inputs_4h(bars: int = 1500, key: str | None = None, end: int | None = None) 
     finally:
         h.close()
     try:
-        anchor = int(pd.Timestamp(CUM_ANCHOR, tz="UTC").timestamp())
+        anchor = int(time.time()) - MAX_HISTORY_DAYS * 86400 if CUM_ANCHOR is None else \
+            int(pd.Timestamp(CUM_ANCHOR, tz="UTC").timestamp())
         need = max(bars, int((end - anchor) / hb.TF_SECONDS["4h"]) + 10)
         lq = liqlevel_inputs("4h", need, key, end)
         if "count_delta" in lq:
             cd = lq["count_delta"]
             out["count_delta"] = cd
-            out["count_cum"] = cd[cd.index >= pd.Timestamp(CUM_ANCHOR, tz="UTC")].fillna(0).cumsum()
+            out["count_cum"] = cd[cd.index >= pd.Timestamp(anchor, unit="s", tz="UTC")].fillna(0).cumsum()
     except Exception as exc:  # noqa: BLE001
         info["liq"] = str(exc)[:80]
     df = pd.DataFrame(out).sort_index()
