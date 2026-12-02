@@ -7,6 +7,8 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+
+from src.components.replay import global_replay
 from plotly.subplots import make_subplots
 
 from src.components.ui import plot as _ui_plot
@@ -188,9 +190,9 @@ def page() -> None:
     st.caption("Konsens aus getesteten Modellen · grün ab +3, rot ab −3, mind. 2 Modelle einig · "
                "📱 wischen = nächstes/voriges Modell")
     st.iframe(SWIPE_JS, height=1)        # Wisch-Steuerung (läuft im selben Ursprung wie die App)
-    rp = st.toggle("⏪ Replay – ALLE BTC-Modelle gleichzeitig in die Vergangenheit (Safe Trades, 1h, 4h, 1d)",
-                   key="ks_replay")
-    cut, fut = (replay_controls("ks") if rp else (None, True))
+    rp, cut, fut = global_replay("ks", "⏪ Replay – ALLE BTC-Modelle gleichzeitig in die Vergangenheit "
+                                       "(Safe Trades, 1h, 4h, 1d · gilt auch für BTC Multi-Timeframe)")
+    cut = cut.floor("h") if cut is not None else None
     st.session_state["_ks_rp"] = {"replay": rp, "cut": cut, "future": fut}
     if rp:
         st.caption(f"⏪ Alle Reiter zeigen den Stand vom {cut.tz_convert('Europe/Zurich'):%d.%m.%Y %H:%M} (Zürich). "

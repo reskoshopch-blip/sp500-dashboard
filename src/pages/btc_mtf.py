@@ -7,6 +7,8 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+
+from src.components.replay import global_replay
 from plotly.subplots import make_subplots
 
 from src.components.ui import plot, theme_mode
@@ -517,12 +519,11 @@ def page() -> None:
                     selection_mode="multi", default=["Offene Hochs/Tiefs", "Orderbuch-Wände"]
                     + (["Liquidations-Heatmap"] if has_hb else []), key="mtf_liq") or []
     st.toggle("Kerzen im Momentum-Regime färben (dein TradingView-Indikator)", value=True, key="mtf_umr_colors")
-    replay = st.toggle("⏪ Zurück in die Vergangenheit (Replay)", key="mtf_replay",
-                       help="Chart, Setups, Modell und Liquidität so anzeigen, wie sie zu einem früheren Zeitpunkt "
-                            "aussahen – und sehen, ob ein Long- oder Short-Signal funktioniert hätte.")
+    bar = pd.Timedelta(seconds=hb.TF_SECONDS[sel])
+    replay, end, show_future = global_replay(
+        "mtf", "⏪ Zurück in die Vergangenheit (Replay · gleicher Zeitpunkt wie auf BTC Modell-Konsens)",
+        step=bar * 4, step_label="4 Kerzen", time_step=300)
     if replay:
-        end = replay_controls(sel)
-        show_future = st.checkbox("Zeigen, was danach passierte", value=True, key="rp_future")
         replay_view(sel, mode, show, has_hb, end, show_future)
         return
 
