@@ -36,7 +36,7 @@ class Model:
     ready: bool = True
 
 
-SLOTS = {"15m": 5, "1h": 6, "4h": 5, "1d": 5}
+SLOTS = {"15m": 5, "1h": 8, "4h": 5, "1d": 5}
 MODELS: list[Model] = [
     Model("kapitulation_1h", "1h", "Kapitulations-Boden", "Long",
           "OI-Delta < 3. Perzentil · Volume-Delta < 3. Perzentil · Long-Liquidationen > 97. Perzentil (je 30 Tage) · "
@@ -81,13 +81,35 @@ MODELS: list[Model] = [
           "Eigene Berechnung aus dem Hyblock-Volume-Delta – nicht identisch mit Hyblocks «Cumulative CVD RSI» (dessen "
           "Formel ist nicht offen). Noch kein Langzeit-Test (Hyblocks Backtest kann den RSI nicht auf den kumulierten "
           "CVD legen) → zählt nur 1 Punkt. Test-Tabelle unten mit den geladenen ~2 Monaten."),
+    Model("trend_1h", "1h", "Langfrist-Trend (21-Wochen-Linie)", "Beide",
+          "Linie = EMA der Tagesschlusskurse über 147 Tage (21 Wochen, «Bull Market Support Band»), nur aus "
+          "abgeschlossenen Tagen. Kurs > Linie + 1 % = Aufwärtstrend → +1, Kurs < Linie − 1 % = Abwärtstrend → −1, "
+          "dazwischen bleibt der letzte Zustand. Zählt dauernd (nicht nur beim Wechsel): Signale mit dem Trend "
+          "kommen leichter durch, Signale gegen den Trend schwerer.",
+          "Seit 2018 (Tagesdaten, 3300 Tage): Kurs über der Linie → 30 Tage danach Ø +5,8 %, 90 Tage Ø +19,1 %; "
+          "unter der Linie → 30 Tage Ø +2,0 %, 90 Tage Ø +10,2 % (alle Tage +4,1 % / +15,1 %). Die Trefferquote ist "
+          "fast gleich (≈ 53–55 %) – der Vorteil liegt in der Grösse: Nur im Aufwärtstrend investiert ×22,6 statt "
+          "×10,2 (Buy & Hold), weil die grossen Abstürze ausgelassen werden. Mit ±1 % Puffer 6,7 Wechsel pro Jahr. "
+          "Achtung: Böden (Boden-Zone) liegen fast immer UNTER der Linie – der Trend bremst Gegen-Trend-Longs."),
+    Model("liqheat_1h", "1h", "Liquidations-Heatmap (Magnet)", "Beide",
+          "Eigene Heatmap wie bei Hyblock: jede Stunde wird ihr Volumen auf die Liquidationspreise von 100×/50×/25×/"
+          "10×/5× verteilt (halb Long unter, halb Short über dem Kurs) und bleibt stehen, bis der Kurs hindurchläuft "
+          "(max. 30 Tage). Ungleichgewicht = Short-Levels in +5 % gegen Long-Levels in −5 %, als 14-Tage-Perzentil. "
+          "> 90 = viel mehr Liquidität oben → Magnet nach oben (Long) · < 10 = Liquidität unten → nach unten (Short). "
+          "Pro Phase ein Signal.",
+          "Noch kein Langzeit-Test: Hyblock bietet die Heatmap nicht als Backtest-Indikator, lange Binance-Kerzen sind "
+          "von hier aus nicht abrufbar → zählt nur 1 Punkt. Test-Tabelle unten mit den geladenen ~100 Tagen. "
+          "Grössen sind eine Schätzung (wie Hyblocks eigenes Mass, keine Dollar)."),
     Model("orderbuch_1d", "1d", "Orderbuch Tages-Ratio (Spot 0–10 %)", "Beide",
           "Bid/Ask-Ratio Binance Spot (0–10 % Tiefe), Tageskerze. Dein Filter: > +0,6 = starkes Long, < −0,45 = starkes "
-          "Short. Gezählt wird ab > +0,4 (Long) bzw. < −0,2 (Short) – nur dort gibt es genug Fälle für einen Test.",
+          "Short. Gezählt wird ab > +0,4 (Long) bzw. < −0,2 (Short) UND zusätzlich 90-Tage-Perzentil < 10 – "
+          "sonst war die Ratio z. B. 2024 monatelang «Short», weil sie damals dauernd negativ war.",
           "Hyblock 2 J. (Tage): > +0,6 nur 11 Tage, < −0,45 nur 1 Tag – zu selten für eine Aussage. > +0,4 (67 Tage): "
           "nach 14 Tagen 67 % höher, Ø +2,1 % (normal −0,6 %), nach 30 Tagen 81 % höher, Ø +4,5 % (normal −0,9 %). "
           "< −0,2 (79 Tage): 1 Tag danach 59 % tiefer, nach 30 Tagen 66 % tiefer, Ø −2,8 %. Bids-Überhang = Kaufzone "
-          "über Wochen; Asks-Überhang schwächer bärisch."),
+          "über Wochen; Asks-Überhang schwächer bärisch. NEU Short mit Perzentil-Filter (< −0,2 UND 90-Tage-"
+          "Perzentil < 10): 36 Tage · 7 Tage danach nur 31 % höher, Ø −3,0 % (alte Regel: 49 %, Ø −1,6 %; normal "
+          "48 %, Ø −0,3 %) · 30 Tage 36 % höher, Ø −3,2 % (alt 35 %, Ø −2,8 %) → weniger, aber bessere Shorts."),
     Model("boden_1d", "1d", "Boden-Zone (Angst + Funding / Wal-Positionen)", "Long",
           "Tageskerze: Fear & Greed < 20 UND (Funding negativ ODER Kleinkonten bärisch positioniert / WPD tief) = "
           "Boden-Zone → Long. Dreieck = starkes Signal (zusätzlich Spot-CVD 14 Tage positiv). Gier (F&G > 75) wird "
@@ -349,13 +371,122 @@ def cvd_divergenz(df: pd.DataFrame, close: pd.Series, low: pd.Series, high: pd.S
     return d
 
 
-def orderbuch_tag(df: pd.DataFrame, strong=(0.6, -0.45), weak=(0.4, -0.2)) -> pd.DataFrame:
-    """Modell 1d: starke Signale (Jonas' Filter) und die getesteten, häufigeren Schwellen (zählen im Konsens)."""
+def orderbuch_tag(df: pd.DataFrame, strong=(0.6, -0.45), weak=(0.4, -0.2), pct_lo: float = 10,
+                  pct_win: int = 90) -> pd.DataFrame:
+    """Modell 1d: starke Signale (Jonas' Filter) und die getesteten Schwellen (zählen im Konsens).
+    Short braucht zusätzlich ein 90-Tage-Perzentil < 10: in Phasen, in denen die Ratio dauernd negativ ist
+    (z. B. 2024), wäre < −0,2 sonst wochenlang Short, obwohl das für diese Zeit normal war."""
     d = df.copy()
     r = d["ba_ratio"]
+    d["p90"] = _pct(r, pct_win)
     d["strong_long"], d["strong_short"] = r > strong[0], r < strong[1]
-    d["sig_long"], d["sig_short"] = r > weak[0], r < weak[1]
+    d["abs_short"] = r < weak[1]                       # alte Regel, nur noch zum Vergleich
+    d["sig_long"] = r > weak[0]
+    d["sig_short"] = d["abs_short"] & (d["p90"] < pct_lo)
     return d
+
+
+# ── Modell 7 (1h): Langfrist-Trend ──
+TREND_SPAN = 147        # 21 Wochen in Tagen (≈ «Bull Market Support Band»)
+TREND_BAND = 0.01       # ±1 % Puffer um die Linie gegen Hin-und-her
+
+
+def trend_state(close: pd.Series, ema: pd.Series, band: float = TREND_BAND) -> pd.Series:
+    st_ = pd.Series(np.nan, index=close.index)
+    st_[close > ema * (1 + band)] = 1
+    st_[close < ema * (1 - band)] = -1
+    return st_.ffill().fillna(0)
+
+
+def langfrist_trend(px: pd.DataFrame, daily: pd.DataFrame, span: int = TREND_SPAN,
+                    band: float = TREND_BAND) -> pd.DataFrame:
+    """px: Stundenkerzen (Index UTC), daily: Tageskerzen (Index UTC-Tag, Spalte close).
+    Linie = EMA der Tagesschlusskurse über `span` Tage, nur aus abgeschlossenen Tagen (kein Blick in die Zukunft).
+    Kurs > Linie + 1 % = Aufwärtstrend (Long), < Linie − 1 % = Abwärtstrend (Short), dazwischen bleibt der alte Zustand."""
+    dc = daily["close"].sort_index()
+    ema_d = dc.ewm(span=span, adjust=False, min_periods=span // 2).mean().shift(1)
+    sma_d = dc.rolling(200, min_periods=150).mean().shift(1)
+    d = px.copy()
+    day = d.index.floor("D")
+    d["ema"] = ema_d.reindex(day).to_numpy()
+    d["sma200"] = sma_d.reindex(day).to_numpy()
+    d["dist"] = d["close"] / d["ema"] - 1
+    d["trend"] = trend_state(d["close"], d["ema"], band).where(d["ema"].notna(), 0)
+    d["sig_long"], d["sig_short"] = d["trend"] == 1, d["trend"] == -1
+    d["trend_age"] = d["trend"].groupby((d["trend"] != d["trend"].shift()).cumsum()).cumcount()
+    return d
+
+
+def trend_daily(daily: pd.DataFrame, span: int = TREND_SPAN, band: float = TREND_BAND) -> pd.DataFrame:
+    """Gleiche Regel auf Tageskerzen – für den Langzeit-Test im Modell."""
+    d = daily.copy()
+    d["ema"] = d["close"].ewm(span=span, adjust=False, min_periods=span // 2).mean().shift(1)
+    d["trend"] = trend_state(d["close"], d["ema"], band).where(d["ema"].notna(), 0)
+    d["sig_long"], d["sig_short"] = d["trend"] == 1, d["trend"] == -1
+    return d
+
+
+# ── Modell 8 (1h): Liquidations-Heatmap (eigene Schätzung aus Volumen, wie Hyblock sie beschreibt) ──
+LEVERAGES = ((100, 0.10), (50, 0.20), (25, 0.30), (10, 0.25), (5, 0.15))   # Hebel, Anteil am Volumen
+MAINT = 0.005           # Wartungsmarge → Liquidation etwas vor 1/Hebel
+
+
+def liq_heatmap(px: pd.DataFrame, lookback: int = 720, bin_pct: float = 0.0025, near: float = 0.05,
+                levs=LEVERAGES) -> dict:
+    """Jede Stunde wird ihr Volumen (halb Long, halb Short) auf die Liquidationspreise der Hebel verteilt.
+    Ein Level bleibt, bis der Kurs hindurchläuft (dann ist es «abgeholt») oder älter als `lookback` Stunden ist.
+    Gibt Gitter (Preis × Zeit) für Long- und Short-Levels zurück und je Stunde die Summe in ±`near` um den Kurs."""
+    close = px["close"].to_numpy(float)
+    high, low = px["high"].to_numpy(float), px["low"].to_numpy(float)
+    vol = (px["quote_volume"] if "quote_volume" in px else px["close"] * 0 + 1).to_numpy(float)
+    n = len(close)
+    lo_p, hi_p = np.nanmin(low) * 0.75, np.nanmax(high) * 1.35
+    step = np.log1p(bin_pct)
+    edges = np.exp(np.arange(np.log(lo_p), np.log(hi_p) + step, step))
+    nb = len(edges) - 1
+    grids = {}
+    for side in ("long", "short"):
+        g = np.zeros((nb, n + 1))
+        for i in range(n - 1):
+            fut = low[i + 1:] if side == "long" else high[i + 1:]
+            run = np.minimum.accumulate(fut) if side == "long" else np.maximum.accumulate(fut)
+            for lev, w in levs:
+                price = close[i] * ((1 - 1 / lev + MAINT) if side == "long" else (1 + 1 / lev - MAINT))
+                k = (np.searchsorted(-run, -price, side="left") if side == "long"
+                     else np.searchsorted(run, price, side="left"))
+                end = min(i + 1 + k, i + 1 + lookback, n)
+                b = np.searchsorted(edges, price) - 1
+                if 0 <= b < nb and end > i + 1:
+                    size = vol[i] * w * 0.5
+                    g[b, i + 1] += size
+                    g[b, end] -= size
+        grids[side] = np.cumsum(g, axis=1)[:, :n]
+    cs_s = np.vstack([np.zeros(n), np.cumsum(grids["short"], axis=0)])
+    cs_l = np.vstack([np.zeros(n), np.cumsum(grids["long"], axis=0)])
+    t = np.arange(n)
+    a = np.clip(np.searchsorted(edges, close) - 1, 0, nb)
+    up = np.clip(np.searchsorted(edges, close * (1 + near)) - 1, 0, nb)
+    dn = np.clip(np.searchsorted(edges, close * (1 - near)) - 1, 0, nb)
+    above = cs_s[up, t] - cs_s[a, t]
+    below = cs_l[a, t] - cs_l[dn, t]
+    out = px.copy()
+    out["liq_above"], out["liq_below"] = above, below
+    tot = above + below
+    out["imb"] = np.where(tot > 0, (above - below) / np.where(tot > 0, tot, 1), np.nan)
+    return {"frame": out, "edges": edges, "long": grids["long"], "short": grids["short"]}
+
+
+def heatmap_signal(d: pd.DataFrame, hi: float = 90, lo: float = 10, win: int = 336, warmup: int = 240) -> pd.DataFrame:
+    """Ungleichgewicht (Short-Levels über – Long-Levels unter dem Kurs, je ±5 %) als 14-Tage-Perzentil.
+    > 90 = deutlich mehr Short-Liquidität darüber → Kurs wird nach oben gezogen (Long). < 10 = Long-Liquidität
+    darunter dominiert → nach unten (Short). Die ersten 10 Tage fehlen (Heatmap baut sich erst auf)."""
+    out = d.copy()
+    imb = out["imb"].copy()
+    imb.iloc[:warmup] = np.nan
+    out["p_imb"] = _pct(imb, win)
+    out["sig_long"] = out["p_imb"] > hi
+    out["sig_short"] = out["p_imb"] < lo
+    return out
 
 
 LIQ_PATHS = {"size": ("liqLevelsSize", "liquidationLevelsSize", "liqLevelSize", "liquidationLevelSize"),
@@ -449,12 +580,14 @@ WEIGHTS: dict[str, tuple[float, float, int]] = {
     "cvd_div_1h": (2, 2, 24),         # stärkstes Modell, 1–3 Tage
     "liqlevels_1h": (1, 1, 24),
     "umr_1h": (1, 1, 12),
-    "cvdrsi_1h": (0, 1, 12),          # eigene Berechnung, noch ohne Langzeit-Test → 1 Punkt
+    "cvdrsi_1h": (0, 1, 12),
+    "trend_1h": (1, 1, 1),            # Dauer-Zustand: zählt solange der Trend gilt
+    "liqheat_1h": (1, 1, 12),         # eigene Schätzung, noch ohne Langzeit-Test → 1 Punkt          # eigene Berechnung, noch ohne Langzeit-Test → 1 Punkt
     # Tag (Haltedauer in Tagen)
     "orderbuch_1d": (1, 1, 14),       # Bid/Ask-Ratio > +0,4 / < −0,2, Vorteil über Wochen
     "boden_1d": (2, 0, 30),           # Boden-Zone, stärkster Tages-Befund          # nur Short, noch ohne Langzeit-Test → 1 Punkt             # Regime-Wechsel; noch ohne Langzeit-Test → 1 Punkt       # Rot (Grün nur wenn eingeschaltet); hält lange an → nur 1 Punkt
 }
-EPISODIC = {"liqlevels_1h": 12, "cvdrsi_1h": 12}   # neue Phase erst nach 12 Std. ohne Signal
+EPISODIC = {"liqlevels_1h": 12, "cvdrsi_1h": 12, "liqheat_1h": 12}   # neue Phase erst nach 12 Std. ohne Signal
 THRESHOLD = 3          # kein Modell allein erreicht 3 Punkte → es braucht immer mindestens zwei Modelle
 MIN_MODELS = 2
 

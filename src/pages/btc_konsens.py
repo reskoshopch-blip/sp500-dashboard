@@ -172,11 +172,12 @@ def page() -> None:
 
 SHORT = {"kapitulation_1h": "Kapitulation", "orderbuch_1h": "Orderbuch", "cvd_div_1h": "CVD-Div.",
          "liqlevels_1h": "Liq-Levels", "umr_1h": "Regime", "cvdrsi_1h": "CVD-RSI", "orderbuch_1d": "Orderbuch",
-         "boden_1d": "Boden-Zone"}
+         "boden_1d": "Boden-Zone", "trend_1h": "Trend", "liqheat_1h": "Heatmap"}
 VIEWS = {"kapitulation_1h": lambda m, c: kapitulation_view(m, c), "orderbuch_1h": lambda m, c: orderbuch_view(m, c),
          "cvd_div_1h": lambda m, c: cvd_view(m, c), "liqlevels_1h": lambda m, c: liqlevel_view(m, c),
          "umr_1h": lambda m, c: umr_view(m, c), "cvdrsi_1h": lambda m, c: cvdrsi_view(m, c),
-         "orderbuch_1d": lambda m, c: orderbuch_day_view(m, c), "boden_1d": lambda m, c: boden_view(m, c)}
+         "orderbuch_1d": lambda m, c: orderbuch_day_view(m, c), "boden_1d": lambda m, c: boden_view(m, c),
+         "trend_1h": lambda m, c: trend_view(m, c), "liqheat_1h": lambda m, c: heatmap_view(m, c)}
 
 
 def timeframe_tab(tf: str) -> None:
@@ -235,7 +236,8 @@ def konsens_view(ctx: dict, tf: str = "1h") -> None:
     else:
       st.caption("Punkte: Kapitulation +1 (12 h aktiv) · Orderbuch ±1 (4 h) · CVD-Divergenz ±2 (24 h) · "
                "Liquidation-Levels rot −1 / grün +1 nur wenn eingeschaltet (24 h ab Beginn einer Phase) · "
-               "Momentum-Regime ±1 beim Wechsel (12 h) · CVD-RSI Kleine/Wale −1 nur Short (12 h ab Phasenbeginn). Neutral = 0. "
+               "Momentum-Regime ±1 beim Wechsel (12 h) · CVD-RSI Kleine/Wale −1 nur Short (12 h ab Phasenbeginn) · "
+               "Langfrist-Trend ±1 dauernd · Heatmap-Magnet ±1 (12 h ab Phasenbeginn). Neutral = 0. "
                "Kein Modell erreicht allein ±3 – es braucht immer mindestens zwei.")
     opts = ["1 Jahr", "3 Jahre", "Alles"] if daily else ["7 Tage", "30 Tage", "Alles"]
     span = st.radio("Zeitraum", opts, index=2 if daily else 1, horizontal=True, key=f"ks_span_k_{tf}")
@@ -278,7 +280,7 @@ def konsens_chart(d: pd.DataFrame, mode: str, tf: str = "1h") -> go.Figure:
                                line_width=0, layer="below"))
     colors = {"kapitulation_1h": "#26d9b0", "orderbuch_1h": "#8fa3d6", "cvd_div_1h": "#fab219",
               "liqlevels_1h": "#ef5350", "umr_1h": "#c77dff", "cvdrsi_1h": "#4fc3f7",
-              "orderbuch_1d": "#8fa3d6", "boden_1d": "#26d9b0"}
+              "orderbuch_1d": "#8fa3d6", "boden_1d": "#26d9b0", "trend_1h": "#9e9e9e", "liqheat_1h": "#ff8a65"}
     names = {m.key: m.name.split(" (")[0] for m in ks.MODELS}
     for k in ks.WEIGHTS:                                     # gestapelt: wer liefert die Punkte?
         if f"p_{k}" in d:
@@ -843,6 +845,253 @@ def cvdrsi_view(m: ks.Model, ctx: dict) -> int | None:
     return vote
 
 
+def _hourly_px(replay: bool, cut, days: int = 100) -> tuple[pd.DataFrame | None, str | None]:
+    bucket = int(time.time() // 300)
+    if replay:
+        end_s = min(int(cut.timestamp()) + 72 * 3600, int(time.time()))
+        kl, e = _klines_end("1h", days, end_s * 1000)
+    else:
+        kl, e = _klines("1h", days, bucket)
+    if e or kl is None or kl.empty:
+        return None, e or "keine Daten"
+    px = kl.copy()
+    px["ts"] = pd.to_datetime(px["ts"], utc=True)
+    return px.set_index("ts")[["open", "high", "low", "close", "quote_volume"]], None
+
+
+def _cut(d: pd.DataFrame, replay: bool, cut) -> tuple[pd.DataFrame, pd.DataFrame]:
+    if not replay:
+        return d, pd.DataFrame()
+    return d[d.index <= cut], d[d.index > cut]
+
+
+def _state_shapes(idx: pd.DatetimeIndex, state: pd.Series, half: pd.Timedelta, op: float = 0.12) -> list[dict]:
+    shapes = []
+    for val, c in ((1, GREEN), (-1, RED)):
+        s = (state == val)
+        grp = (s != s.shift()).cumsum()
+        for _, g in state[s].groupby(grp[s]):
+            shapes.append(dict(type="rect", xref="x", yref="paper", x0=g.index[0] - half, x1=g.index[-1] + half,
+                               y0=0, y1=1, fillcolor=c, opacity=op, line_width=0, layer="below"))
+    return shapes
+
+
+def trend_view(m: ks.Model, ctx: dict) -> int | None:
+    st.subheader(f"Modell 7 · {m.name}")
+    st.caption(m.rule)
+    replay, cut, show_future = ctx["replay"], ctx["cut"], ctx["future"]
+    with st.spinner("Lade Stunden- und Tageskerzen …"):
+        px, e1 = _hourly_px(replay, cut)
+        if replay:
+            kd, e2 = _klines_end("1d", 1100, min(int(cut.timestamp()) + 72 * 3600, int(time.time())) * 1000)
+        else:
+            kd, e2 = _klines("1d", 1100, int(time.time() // 1800))
+    if e1 or px is None:
+        st.error(f"Binance-Kurse nicht abrufbar: {e1}")
+        return None
+    if e2 or kd is None or kd.empty:
+        st.error(f"Binance-Tageskerzen nicht abrufbar: {e2}")
+        return None
+    daily = kd.copy()
+    daily["ts"] = pd.to_datetime(daily["ts"], utc=True).dt.floor("D")
+    daily = daily.set_index("ts")[["open", "high", "low", "close"]]
+    d = ks.langfrist_trend(px[["open", "high", "low", "close"]], daily)
+    full = d
+    d, future = _cut(d, replay, cut)
+    if d.empty or d["ema"].isna().all():
+        st.warning("Für diesen Zeitpunkt gibt es keine Daten.")
+        return None
+    last = d.iloc[-1]
+    vote = int(last["trend"]) or None
+    since = d.index[-1] - pd.Timedelta(hours=int(last["trend_age"]))
+    txt = (f"Linie {last['ema']:,.0f} · Kurs {last['close']:,.0f} ({last['dist']:+.1%}) · seit "
+           f"{since.tz_convert('Europe/Zurich'):%d.%m.%Y}").replace(",", "'")
+    if vote == 1:
+        st.success(f"**🟢 AUFWÄRTSTREND → +1 im Konsens** · {txt}")
+    elif vote == -1:
+        st.error(f"**🔴 ABWÄRTSTREND → −1 im Konsens** · {txt}")
+    else:
+        st.info(f"**⚪ Noch kein Trend** · {txt}")
+    span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=2, horizontal=True, key="ks_span7")
+    view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
+    plot(trend_chart(view, theme_mode(), future.head(48) if (replay and show_future) else None), key="ks_trend_chart")
+    td = ks.trend_daily(daily)
+    if replay:
+        td = td[td.index <= cut]
+    plot(trend_day_chart(td, theme_mode()), key="ks_trend_day_chart")
+    st.markdown("##### Test")
+    st.caption("**Seit 2018:** " + m.tested)
+    rows = []
+    for val, nm in ((1, "🟢 Aufwärtstrend"), (-1, "🔴 Abwärtstrend"), (None, "alle Tage")):
+        mask = td["ema"].notna() if val is None else (td["trend"] == val)
+        for h in (7, 30, 90):
+            fwd = (td["close"].shift(-h) / td["close"] - 1)[mask].dropna()
+            rows.append({"Zustand": nm, "Horizont": f"{h} Tage", "Tage": int(len(fwd)),
+                         "höher": float((fwd > 0).mean()) if len(fwd) else np.nan,
+                         "Ø Rendite": float(fwd.mean()) if len(fwd) else np.nan})
+    ev = pd.DataFrame(rows)
+    st.caption(f"Mit den geladenen Tageskerzen ({len(td)} Tage ≈ {len(td) / 365:.1f} Jahre), jeder Tag zählt.")
+    st.dataframe(ev, hide_index=True, width="stretch", key="ks_trend_ev",
+                 column_config={k: PCT for k in ("höher", "Ø Rendite")})
+    if replay:
+        signal_table(full, d, cut, show_future, "sig_long", "Long", "ks_t12")
+    ctx.setdefault("series", {})[m.key] = d
+    return vote
+
+
+def trend_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -> go.Figure:
+    fig = go.Figure()
+    fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
+                                 name="BTCUSDT", increasing_line_color=GREEN, decreasing_line_color=RED))
+    fig.add_trace(go.Scatter(x=d.index, y=d["ema"], name="21-Wochen-Linie (EMA 147 T.)",
+                             line=dict(color="#fab219", width=2)))
+    fig.add_trace(go.Scatter(x=d.index, y=d["ema"] * (1 + ks.TREND_BAND), name="±1 % Puffer", showlegend=True,
+                             line=dict(color="#fab219", width=0.8, dash="dot")))
+    fig.add_trace(go.Scatter(x=d.index, y=d["ema"] * (1 - ks.TREND_BAND), showlegend=False,
+                             line=dict(color="#fab219", width=0.8, dash="dot")))
+    if d["sma200"].notna().any():
+        fig.add_trace(go.Scatter(x=d.index, y=d["sma200"], name="SMA 200 Tage (Info)",
+                                 line=dict(color="#8fa3d6", width=1.2, dash="dash")))
+    if future is not None and len(future):
+        fig.add_trace(go.Candlestick(x=future.index, open=future["open"], high=future["high"], low=future["low"],
+                                     close=future["close"], name="danach (Zukunft)", opacity=0.45,
+                                     increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"))
+        fig.add_vline(x=d.index[-1], line=dict(color="#fab219", width=2, dash="dash"))
+    fig.update_xaxes(rangeslider_visible=False)
+    base_layout(fig, mode, "BTC 1h – Hintergrund grün = Aufwärtstrend, rot = Abwärtstrend", height=560)
+    fig.update_layout(shapes=list(fig.layout.shapes) + _state_shapes(d.index, d["trend"], pd.Timedelta(minutes=30)))
+    return fig
+
+
+def trend_day_chart(d: pd.DataFrame, mode: str) -> go.Figure:
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=d.index, y=d["close"], name="BTC (Tag)", line=dict(color="#8a8a8a", width=1.2)))
+    fig.add_trace(go.Scatter(x=d.index, y=d["ema"], name="21-Wochen-Linie", line=dict(color="#fab219", width=2)))
+    fig.update_yaxes(type="log")
+    base_layout(fig, mode, "BTC Tag – wo der lange Trend hingeht (grün = darüber, rot = darunter)", height=420)
+    fig.update_layout(shapes=_state_shapes(d.index, d["trend"], pd.Timedelta(hours=12), 0.15))
+    return fig
+
+
+@st.cache_data(ttl=600, max_entries=4, show_spinner=False)
+def _hb_heat(bucket: int):
+    return _guard(hb.liquidation_heatmap, "7d")
+
+
+HEAT_SCALE = [[0, "rgba(14,11,30,0)"], [0.15, "#2b0f54"], [0.4, "#3b528b"], [0.65, "#21918c"],
+              [0.85, "#5ec962"], [1, "#fde725"]]
+
+
+def heatmap_view(m: ks.Model, ctx: dict) -> int | None:
+    st.subheader(f"Modell 8 · {m.name}")
+    st.caption(m.rule)
+    replay, cut, show_future = ctx["replay"], ctx["cut"], ctx["future"]
+    with st.spinner("Lade Kerzen und baue die Heatmap …"):
+        px, e1 = _hourly_px(replay, cut)
+    if e1 or px is None:
+        st.error(f"Binance-Kurse nicht abrufbar: {e1}")
+        return None
+    if replay:                      # Heatmap nur aus der Vergangenheit bauen (sonst sähe sie, was danach abgeholt wurde)
+        future_px = px[px.index > cut]
+        px = px[px.index <= cut]
+    if len(px) < 300:
+        st.warning("Zu wenig Kerzen für die Heatmap.")
+        return None
+    hm = ks.liq_heatmap(px)
+    d = ks.heatmap_signal(hm["frame"])
+    future = future_px if replay else pd.DataFrame()
+    d["sig_green"] = _episodes(d["sig_long"], 12)
+    d["sig_red"] = _episodes(d["sig_short"], 12)
+    last = d.iloc[-1]
+    vote = 1 if last["sig_long"] else (-1 if last["sig_short"] else None)
+    edges, n = hm["edges"], len(d)
+    mids = np.sqrt(edges[:-1] * edges[1:])
+    col_l, col_s = hm["long"][:, -1], hm["short"][:, -1]
+
+    def top(col, mask, k=3):
+        i = np.argsort(col * mask)[::-1][:k]
+        return [f"{mids[j]:,.0f}".replace(",", "'") for j in sorted(i, key=lambda j: -mids[j]) if col[j] > 0]
+    px_now = last["close"]
+    above, below = top(col_s, mids > px_now), top(col_l, mids < px_now)
+    txt = (f"oben (Short-Liqs) {last['liq_above'] / 1e9:.1f} · unten (Long-Liqs) {last['liq_below'] / 1e9:.1f} "
+           f"(je ±5 %, Mrd. geschätzt) · Perzentil {last['p_imb']:.0f}" if pd.notna(last["p_imb"]) else "Heatmap baut sich auf")
+    if vote == 1:
+        st.success(f"**🟢 MAGNET NACH OBEN** · {txt}")
+    elif vote == -1:
+        st.error(f"**🔴 MAGNET NACH UNTEN** · {txt}")
+    else:
+        st.info(f"**⚪ Ausgeglichen** · {txt}")
+    st.caption(f"Grösste Cluster über dem Kurs: {', '.join(above) or '–'} · unter dem Kurs: {', '.join(below) or '–'}")
+    span = st.radio("Zeitraum", ["3 Tage", "7 Tage", "30 Tage"], index=1, horizontal=True, key="ks_span8")
+    days = int(span.split()[0])
+    k0 = max(0, n - days * 24)
+    plot(heatmap_chart(d.iloc[k0:], hm, k0, theme_mode(), future.head(48) if (replay and show_future) else None),
+         key="ks_heat_chart")
+    if hb.api_key() and not replay:
+        hh, eh = _hb_heat(int(time.time() // 600))
+        if hh is not None and len(hh):
+            hh = hh.assign(mid=(hh["startingPrice"] + hh["endingPrice"]) / 2)
+            up = hh[hh["mid"] > px_now].nlargest(3, "size")["mid"].sort_values(ascending=False)
+            dn = hh[hh["mid"] < px_now].nlargest(3, "size")["mid"].sort_values(ascending=False)
+            fmt = lambda s: ", ".join(f"{v:,.0f}".replace(",", "'") for v in s) or "–"
+            st.caption(f"Zum Vergleich Hyblock-Heatmap (7 Tage, jetzt): oben {fmt(up)} · unten {fmt(dn)}")
+    st.markdown("##### Test")
+    st.caption(m.tested)
+    rows = []
+    for col, side, nm in (("sig_green", "Long", "🟢 Magnet oben"), ("sig_red", "Short", "🔴 Magnet unten")):
+        for r in ks.evaluate(d[col], d["close"], d["high"], d["low"], horizons=(4, 12, 24, 72), side=side):
+            rows.append({"Signal": nm, **r})
+    ev = pd.DataFrame(rows)
+    st.caption(f"Mit den geladenen Daten ({len(d)} Std. ≈ {len(d) / 24:.0f} Tage, die ersten 10 Tage ohne Signal), "
+               "je Phase ein Signal.")
+    st.dataframe(ev, hide_index=True, width="stretch", key="ks_heat_ev",
+                 column_config={k: PCT for k in ev.columns if k not in ("Signal", "Horizont", "Signale")})
+    if replay:
+        full = pd.concat([d, ks.heatmap_signal(ks.liq_heatmap(pd.concat([px, future_px]))["frame"])
+                          .loc[lambda x: x.index > cut]]) if len(future_px) else d
+        signal_table(full, d, cut, show_future, "sig_long", "Long", "ks_t13")
+        signal_table(full, d, cut, show_future, "sig_short", "Short", "ks_t14")
+    ctx.setdefault("series", {})[m.key] = d
+    return vote
+
+
+def heatmap_chart(d: pd.DataFrame, hm: dict, k0: int, mode: str, future: pd.DataFrame | None = None) -> go.Figure:
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.78, 0.22])
+    edges = hm["edges"]
+    mids = np.sqrt(edges[:-1] * edges[1:])
+    lo, hi = d["low"].min() * 0.9, d["high"].max() * 1.1
+    if future is not None and len(future):
+        lo, hi = min(lo, future["low"].min() * 0.97), max(hi, future["high"].max() * 1.03)
+    rows = (mids > lo) & (mids < hi)
+    z = (hm["long"] + hm["short"])[rows][:, k0:k0 + len(d)]
+    step = max(1, len(d) // 400)                       # Handy: höchstens ~400 Spalten
+    z, x = z[:, ::step], d.index[::step]
+    z = np.clip(z, 0, None)
+    zmax = np.nanpercentile(z[z > 0], 99.5) if (z > 0).any() else 1
+    fig.add_trace(go.Heatmap(x=x, y=mids[rows], z=z, zmin=0, zmax=zmax, colorscale=HEAT_SCALE,
+                             showscale=False, name="Liquidationen", hoverinfo="skip"), row=1, col=1)
+    fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
+                                 name="BTCUSDT", increasing_line_color="#e0e0e0", decreasing_line_color="#ff5c5c",
+                                 increasing_fillcolor="#e0e0e0", decreasing_fillcolor="#ff5c5c"), row=1, col=1)
+    if future is not None and len(future):
+        fig.add_trace(go.Candlestick(x=future.index, open=future["open"], high=future["high"], low=future["low"],
+                                     close=future["close"], name="danach (Zukunft)", opacity=0.5,
+                                     increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"), row=1, col=1)
+        fig.add_vline(x=d.index[-1], line=dict(color="#fab219", width=2, dash="dash"))
+    colors = np.where(d["sig_long"], GREEN, np.where(d["sig_short"], RED, "#8a8a8a"))
+    fig.add_trace(go.Bar(x=d.index, y=d["p_imb"] - 50, base=50, marker_color=colors, name="Ungleichgewicht (Perz.)"),
+                  row=2, col=1)
+    for y in (90, 10):
+        fig.add_hline(y=y, line=dict(color=GREEN if y > 50 else RED, dash="dash", width=1), row=2, col=1)
+    fig.update_yaxes(range=[lo, hi], row=1, col=1)
+    fig.update_yaxes(range=[0, 100], title_text="Perz.", row=2, col=1)
+    fig.update_xaxes(rangeslider_visible=False)
+    base_layout(fig, mode, "BTC 1h – Liquidations-Heatmap (hell = viel Liquidität), unten: Magnet oben/unten",
+                height=680)
+    fig.update_layout(bargap=0, plot_bgcolor="#0e0b1e")
+    return fig
+
+
 def cvdrsi_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -> go.Figure:
     fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.5, 0.25, 0.25])
     fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
@@ -898,7 +1147,7 @@ def orderbuch_day_view(m: ks.Model, ctx: dict) -> int | None:
     strong = " (stark, dein Filter)" if (last["strong_long"] or last["strong_short"]) else ""
     box = st.success if vote == 1 else st.error if vote == -1 else st.info
     box(f"**{'🟢 LONG – Bids dominieren' if vote == 1 else '🔴 SHORT – Asks dominieren' if vote == -1 else '⚪ Neutral'}{strong}**"
-        f" · Ratio heute {last['ba_ratio']:+.2f} · Stand {d.index[-1]:%d.%m.%Y}")
+        f" · Ratio heute {last['ba_ratio']:+.2f} · 90-Tage-Perzentil {last['p90']:.0f} · Stand {d.index[-1]:%d.%m.%Y}")
     span = st.radio("Zeitraum", ["1 Jahr", "2 Jahre", "Alles"], index=2, horizontal=True, key="ks_span_d1")
     view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=365 * int(span[0]))]
     plot(day_chart(view, theme_mode()), key="ks_day_chart")
@@ -906,7 +1155,8 @@ def orderbuch_day_view(m: ks.Model, ctx: dict) -> int | None:
     st.caption("**Hyblock, 2 Jahre:** " + m.tested)
     rows = []
     for col, side, nm in (("strong_long", "Long", "> +0,6"), ("sig_long", "Long", "> +0,4"),
-                          ("strong_short", "Short", "< −0,45"), ("sig_short", "Short", "< −0,2")):
+                          ("strong_short", "Short", "< −0,45"), ("abs_short", "Short", "< −0,2 (alt)"),
+                          ("sig_short", "Short", "< −0,2 & Perz. < 10 (zählt)")):
         for r in ks.evaluate(d[col], d["close"], d["high"], d["low"], horizons=(1, 7, 14, 30), side=side):
             rows.append({"Schwelle": nm, "Richtung": side, **r})
     ev = pd.DataFrame(rows)

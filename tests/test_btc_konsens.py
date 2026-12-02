@@ -150,7 +150,8 @@ def test_orderbuch_tag_thresholds():
     d = ks.orderbuch_tag(pd.DataFrame({"ba_ratio": [0.7, 0.5, 0.0, -0.3, -0.5]}, index=idx))
     assert d["strong_long"].tolist() == [True, False, False, False, False]
     assert d["sig_long"].tolist() == [True, True, False, False, False]
-    assert d["sig_short"].tolist() == [False, False, False, True, True]
+    assert d["abs_short"].tolist() == [False, False, False, True, True]
+    assert not d["sig_short"].any()          # Perzentil braucht Geschichte
     assert d["strong_short"].tolist() == [False, False, False, False, True]
 
 
@@ -320,7 +321,7 @@ def test_cvd_rsi_variant_e_size_buckets():
 def test_model6_short_only_and_common_period():
     import pandas as pd
     from src.crypto import konsens as ks
-    assert ks.SLOTS["1h"] == 6 and len(ks.models_for("1h")) == 6
+    assert ks.SLOTS["1h"] == 8 and len(ks.models_for("1h")) == 8
     idx = pd.date_range("2026-01-01", periods=50, freq="h", tz="UTC")
     base = pd.DataFrame({"close": 100.0, "high": 101.0, "low": 99.0}, index=idx)
     m6 = base.assign(sig_long=False, sig_short=False)
@@ -351,3 +352,39 @@ def test_boden_zone_and_daily_konsens():
     assert d.loc[idx[20], "kons_long"] and d.loc[idx[33], "kons_long"] and not d.loc[idx[34], "kons_long"]
     assert not d.loc[idx[15], "kons_long"]          # Boden allein reicht nicht
     assert len(ks.models_for("1d")) == 2
+
+
+def test_trend_heatmap_and_daily_orderbook():
+    import numpy as np
+    import pandas as pd
+    from src.crypto import konsens as ks
+    # Trend: steigend → +1, nur aus abgeschlossenen Tagen
+    days = pd.date_range("2025-01-01", periods=400, freq="D", tz="UTC")
+    daily = pd.DataFrame({"close": np.linspace(30000, 90000, 400)}, index=days)
+    hrs = pd.date_range(days[-50], periods=24 * 49, freq="h")
+    px = pd.DataFrame({"open": 95000.0, "high": 95500.0, "low": 94500.0, "close": 95000.0}, index=hrs)
+    t = ks.langfrist_trend(px, daily)
+    assert (t["trend"].iloc[-10:] == 1).all() and t["sig_long"].iloc[-1]
+    assert t["ema"].iloc[0] == daily["close"].ewm(span=ks.TREND_SPAN, adjust=False,
+                                                  min_periods=ks.TREND_SPAN // 2).mean().iloc[-51]
+    px2 = px.assign(close=20000.0, high=20100.0, low=19900.0, open=20000.0)
+    assert (ks.langfrist_trend(px2, daily)["trend"] == -1).all()
+    # Heatmap: Levels bleiben bis der Kurs hindurchläuft
+    n = 600
+    idx = pd.date_range("2026-01-01", periods=n, freq="h", tz="UTC")
+    c = np.full(n, 100.0)
+    hp = pd.DataFrame({"open": c, "high": c * 1.001, "low": c * 0.999, "close": c, "quote_volume": 1.0}, index=idx)
+    h = ks.liq_heatmap(hp, near=0.05)
+    assert h["frame"]["liq_above"].iloc[-1] > 0 and h["frame"]["liq_below"].iloc[-1] > 0
+    hp2 = hp.copy()
+    hp2.iloc[-1, hp2.columns.get_loc("low")] = 50.0          # Absturz holt alle Long-Levels ab
+    h2 = ks.liq_heatmap(hp2)
+    assert h2["long"][:, -1].sum() == 0 and h2["short"][:, -1].sum() > 0
+    sig = ks.heatmap_signal(h["frame"])
+    assert not sig["sig_long"].iloc[:240].any()
+    # Tages-Orderbuch: dauernd negative Ratio → kein Short, nur ungewöhnlich tiefe Werte
+    di = pd.date_range("2024-01-01", periods=300, freq="D", tz="UTC")
+    r = pd.Series(-0.3, index=di)
+    r.iloc[250] = -0.6
+    ob = ks.orderbuch_tag(pd.DataFrame({"ba_ratio": r}))
+    assert ob["abs_short"].sum() == 300 and ob["sig_short"].sum() == 1 and ob["sig_short"].iloc[250]
