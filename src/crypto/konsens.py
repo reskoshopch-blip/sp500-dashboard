@@ -115,10 +115,11 @@ MODELS: list[Model] = [
           "Hyblock 2 J. (4h): 66 Kerzen · 1 Tag danach 65 % höher, Ø +0,73 % · 3 Tage 58 %, Ø +1,2 % · 7 Tage 58 %, "
           "Ø +1,2 % (alle Kerzen: 51 % / −0,04 % · 49 % / −0,13 % · 48 % / −0,31 %)."),
     Model("funding_4h", "4h", "Funding Rate negativ", "Long",
-          "Funding (Binance Perp, vorhergesagt) < −0,0125 % = Shorts zahlen Longs, Markt ist übershortet → Long "
-          "(+1, 24 Std.).",
-          "Hyblock 2 J. (4h): nur 12 Kerzen · 1 Tag danach 8/12 höher, Ø +1,7 % · 3 Tage 8/12, Ø +2,7 % → "
-          "Richtung stimmt, aber sehr selten (wenige Ereignisse)."),
+          "Funding (Binance Perp, vorhergesagt) < −0,005 % = Shorts zahlen Longs, Markt ist übershortet → Long "
+          "(+1, 3 Tage). Wirkt langsam: eher Tage als Stunden.",
+          "Hyblock 2 J. (4h): < −0,005 (172 Kerzen) · 1 Tag danach 49 % höher (kein Vorteil) · 3 Tage 60 %, Ø +0,6 % · "
+          "7 Tage 66 % höher, Ø +1,4 % · 14 Tage 69 %, Ø +1,8 % (alle: 48 % / −0,3 % nach 7 Tagen). Deine alte "
+          "Schwelle −0,0125 kam in 2 Jahren nur 12-mal vor."),
     Model("liqcount_4h", "4h", "Liq-Levels Anzahl (kumuliert)", "Beide",
           "Liquidation-Level-Anzahl Delta (Long − Short, Binance Perp), aufsummiert über den geladenen Zeitraum wie "
           "in deinem Chart. > 110 = überlongt → Short · < −56 = übershortet → Long (je 1 Punkt, 24 Std.).",
@@ -452,7 +453,7 @@ def signals_4h(key: str, d: pd.DataFrame) -> pd.DataFrame:
         d["sig_long"] = d["p2p"] > 2.52
     elif key == "funding_4h" and "funding" in d:
         d["val"] = d["funding"]
-        d["sig_long"] = d["funding"] < -0.0125
+        d["sig_long"] = d["funding"] < -0.005
     elif key == "liqcount_4h" and ("count_cum" in d or "count_delta" in d):
         d["val"] = d["count_cum"] if "count_cum" in d else d["count_delta"].fillna(0).cumsum()
         d["sig_short"] = d["val"] > 110
@@ -466,7 +467,7 @@ def signals_4h(key: str, d: pd.DataFrame) -> pd.DataFrame:
     return d
 
 
-LINES_4H = {"p2p_4h": ((2.52, "green"),), "funding_4h": ((-0.0125, "green"),),
+LINES_4H = {"p2p_4h": ((2.52, "green"),), "funding_4h": ((-0.005, "green"),),
             "liqcount_4h": ((110, "red"), (-56, "green")), "ob510_4h": ((0.67, "gray"), (-0.45, "red"))}
 
 
@@ -917,7 +918,7 @@ WEIGHTS: dict[str, tuple[float, float, int]] = {
     "liqheat_1h": (1, 1, 12),
     "flush_1h": (2, 0, 12),
     "p2p_4h": (1, 0, 6),              # 4h: hold in 4h-Kerzen (6 = 24 Std.)
-    "funding_4h": (1, 0, 6),
+    "funding_4h": (1, 0, 18),
     "liqcount_4h": (1, 1, 6),
     "ob510_4h": (0, 1, 18),           # Panik-Ausverkauf → Bounce 1–3 Tage         # eigene Schätzung, noch ohne Langzeit-Test → 1 Punkt          # eigene Berechnung, noch ohne Langzeit-Test → 1 Punkt
     # Tag (Haltedauer in Tagen)
