@@ -53,6 +53,17 @@ def page() -> None:
     v = st.radio("Indikator", variants, horizontal=True, format_func=lambda x: wr.VARIANTS[x], key="wr_var")
     col = f"green_{v}"
     st.caption("Quelle: " + " · ".join(f"{k.replace('_path', '')}: {p}" for k, p in info.items() if k.endswith("_path")))
+    if "wvr" in d and "wpd" in d:
+        both = d[["wvr", "wpd"]].dropna()
+        if len(both) > 50:
+            same = float((both["wvr"] - both["wpd"]).abs().max())
+            corr = float(both["wvr"].corr(both["wpd"]))
+            if same < 1e-9:
+                st.warning("⚠️ «Whale vs Retail Delta» und «Whale Position Dominance» sind exakt dieselben Zahlen – "
+                           "Hyblock hat für beide denselben Endpunkt geliefert. Nur einer der beiden ist echt.")
+            else:
+                st.caption(f"Die beiden Reihen sind verschieden, laufen aber zu {corr:.0%} gleich (beide hängen an den "
+                           "Top-Trader-Positionen von Binance).")
 
     cur = wr.current(d, col)
     if cur:
