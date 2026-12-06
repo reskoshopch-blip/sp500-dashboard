@@ -18,7 +18,8 @@ from src.visualization.charts import base_layout
 
 GREEN, RED = "#1baf7a", "#e34948"
 PCT = st.column_config.NumberColumn(format="percent")
-COLORS = {"verteilung": "#fab219", "akkumulation": "#4a90e2", "falle": RED, "falle_bear": "#26d9b0",
+COLORS = {"verteilung": "#fab219", "akkumulation": "#4a90e2", "verteilung_lang": "#ffd54f",
+          "akkumulation_lang": "#90caf9", "falle": RED, "falle_bear": "#26d9b0",
           "kapitulation": "#b06cff", "trend_ok": "#7cb342", "spot_perp": "#7fd1ff", "perp_spot": "#ff8a65",
           "cvd_div": "#e040fb"}
 
@@ -83,7 +84,7 @@ def page() -> None:
 
     span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "90 Tage"], index=1, horizontal=True, key="cv_span")
     n = {"7 Tage": 7, "30 Tage": 30, "90 Tage": 90}[span] * 24
-    shown = st.multiselect("Muster im Chart", list(cp.PATTERNS), default=[k for k in ("verteilung", "akkumulation", "falle", "falle_bear", "kapitulation")
+    shown = st.multiselect("Muster im Chart", list(cp.PATTERNS), default=[k for k in ("verteilung_lang", "akkumulation_lang", "verteilung", "akkumulation", "kapitulation")
                                     if f"sig_{k}" in d],
                            format_func=lambda k: cp.PATTERNS[k][0], key="cv_show")
     plot(chart(d.iloc[-n:], shown, theme_mode(), future), key="cv_chart")

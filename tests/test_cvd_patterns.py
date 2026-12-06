@@ -47,3 +47,16 @@ def test_stats_table_random_data_has_no_winner():
     t = cp.stats(d)
     assert set(t["key"]) == set(cp.PATTERNS)
     assert not t["Urteil"].str.startswith("✅").any()
+
+
+def test_long_distribution_catches_persistent_selling_that_z_misses():
+    df = _df(4000, 11)
+    i = 3500
+    df.iloc[i - 600:i, df.columns.get_loc("vd_whale")] = -1.2e7 + np.random.default_rng(2).normal(0, 4e6, 600)
+    df.iloc[i - 600:i, df.columns.get_loc("vd_retail")] = 1.5e6
+    lvl = df["close"].iloc[i - 600]
+    for col, f in (("open", 1.0), ("close", 1.0), ("high", 1.01), ("low", 0.99)):
+        df.iloc[i - 600:i, df.columns.get_loc(col)] = lvl * f
+    d = cp.detect(df)
+    assert d["sig_verteilung_lang"].iloc[i - 1]                       # wochenlanges Verkaufen erkannt
+    assert not d["sig_verteilung"].iloc[i - 100:i].any()              # alte z-Regel bleibt stumm (Normalfall)

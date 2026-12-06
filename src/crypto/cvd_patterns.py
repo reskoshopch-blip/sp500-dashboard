@@ -19,6 +19,12 @@ PATTERNS = {
                    "Wale verkaufen 72 h (z ≤ −1), Retail kauft, Kurs hält sich oben (≤ 3 % unter 7-T.-Hoch)"),
     "akkumulation": ("Akkumulation", "Long", 72,
                      "Wale kaufen 72 h (z ≥ 1), Retail verkauft, Kurs unten (≤ 3 % über 7-T.-Tief)"),
+    "verteilung_lang": ("Verteilung lang (Ausdauer)", "Short", 72,
+                        "Wale verkaufen 7 Tage netto UND in ≥ 70 % der Stunden ist ihr 24-h-CVD negativ, Retail kauft "
+                        "7 Tage netto, Kurs seitwärts (7-T.-Spanne ≤ 10 %) und ≤ 5 % unter dem 30-T.-Hoch"),
+    "akkumulation_lang": ("Akkumulation lang (Ausdauer)", "Long", 72,
+                          "Spiegelbild: Wale kaufen 7 Tage netto und in ≥ 70 % der Stunden, Retail verkauft, Kurs "
+                          "seitwärts (≤ 10 %) und ≤ 5 % über dem 30-T.-Tief"),
     "falle": ("Wal-Falle (Pump & Ausstieg)", "Short", 24,
               "In den letzten 18 h Wal-Kaufschub (6 h z ≥ 2) mit Kurs +1,5 %, jetzt verkaufen Wale (6 h z ≤ −1,5)"),
     "falle_bear": ("Wal-Falle unten (Dump & Einstieg)", "Long", 24,
@@ -60,6 +66,16 @@ def detect(df: pd.DataFrame) -> pd.DataFrame:
             r72 = d["vd_retail"].fillna(0).rolling(72).sum()
             s["verteilung"] = (d["w72z"] <= -1) & (r72 > 0) & (c >= hi7 * 0.97)
             s["akkumulation"] = (d["w72z"] >= 1) & (r72 < 0) & (c <= lo7 * 1.03)
+        if has("vd_retail"):
+            r168 = d["vd_retail"].fillna(0).rolling(168).sum()
+            w168 = w.rolling(168).sum()
+            neg_share = (d["w24"] < 0).astype(float).rolling(168).mean()
+            span7 = hi7 / lo7 - 1
+            hi30, lo30 = d["high"].rolling(720).max(), d["low"].rolling(720).min()
+            s["verteilung_lang"] = (w168 < 0) & (neg_share >= 0.7) & (r168 > 0) & (span7 <= 0.10) & \
+                                   (c >= hi30 * 0.95)
+            s["akkumulation_lang"] = (w168 > 0) & (neg_share <= 0.3) & (r168 < 0) & (span7 <= 0.10) & \
+                                     (c <= lo30 * 1.05)
         burst_up = ((d["w6z"] >= 2) & (d["ret6"] >= 0.015)).astype(float).rolling(18).max().shift(1) > 0
         burst_dn = ((d["w6z"] <= -2) & (d["ret6"] <= -0.015)).astype(float).rolling(18).max().shift(1) > 0
         s["falle"] = burst_up & (d["w6z"] <= -1.5)
