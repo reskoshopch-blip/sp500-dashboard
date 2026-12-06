@@ -27,6 +27,18 @@ def _load(bucket: int):
         return None, "", str(exc)[:300]
 
 
+def _extra(f: pd.DataFrame) -> pd.DataFrame:
+    """Nur Anzeige: 30 Tage danach, tiefster Punkt in 30 Tagen, Zufluss-Spikes (kein Signal)."""
+    f = f.copy()
+    p = f["PriceUSD"]
+    f["f30"] = p.shift(-31) / p.shift(-1) - 1
+    low = p[::-1].rolling(30, min_periods=30).min()[::-1].shift(-1)
+    f["dd30"] = low / p.shift(-1) - 1
+    sig = f["netz"] >= -ex.Z_OUT
+    f["start_in"] = sig & ~sig.shift(1, fill_value=False).rolling(ex.GAP, min_periods=1).max().astype(bool)
+    return f
+
+
 def page() -> None:
     st.title("BTC Börsenflüsse")
     st.caption("On-Chain-Tageswerte von Coin Metrics (kostenlos): wie viele BTC auf Börsen liegen (Exchange Reserve) "
@@ -36,7 +48,7 @@ def page() -> None:
     if err or d is None or d.empty:
         st.error(f"Coin Metrics nicht abrufbar: {err}")
         return
-    f = ex.features(d)
+    f = _extra(ex.features(d))
     f = f[f["SplyExNtv"].notna() | f["net"].notna()]
     last_t = f["net"].last_valid_index()
     age = (pd.Timestamp.now().normalize() - last_t).days
@@ -57,10 +69,19 @@ def page() -> None:
     plot(chart(view, theme_mode()), key="fl_chart")
 
     st.markdown("##### Test (Regel vorher festgelegt, je Hälfte getrennt)")
-    rows = [{"Zeitraum": nm, **ex.evaluate(f, a, b)} for nm, a, b in
-            (("2018–2021", "2018", "2021"), ("2022–heute", "2022", None), ("alles", "2018", None))]
+    rows = []
+    for nm, a, b in (("2018–2021", "2018", "2021"), ("2022–heute", "2022", None), ("alles", "2018", None)):
+        s_ = f.loc[a:b] if b else f.loc[a:]
+        e30 = s_.loc[s_["start_out"], "f30"].dropna()
+        rows.append({"Zeitraum": nm, **ex.evaluate(f, a, b), "30 T. höher": (e30 > 0).mean() if len(e30) else np.nan,
+                     "Ø 30 T.": e30.mean() if len(e30) else np.nan,
+                     "Normal 30 T. höher": (s_["f30"].dropna() > 0).mean()})
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", key="fl_test",
-                 column_config={k: PCT for k in ("7 T. höher", "Ø 7 T.", "Normal höher", "Ø normal")})
+                 column_config={k: PCT for k in ("7 T. höher", "Ø 7 T.", "Normal höher", "Ø normal",
+                                                 "30 T. höher", "Ø 30 T.", "Normal 30 T. höher")})
+    st.warning("⚠️ Nur für die nächsten 7 Tage. Über 30 Tage kein Vorteil – 2025/26 kamen Abfluss-Spikes mehrmals kurz "
+               "vor grossen Abstürzen (z. B. 15.10.2025, 14.01.2026). Abfluss heisst nicht zwingend Kauf: auch "
+               "ETF-Verwahrer, OTC-Desks oder Wallet-Umschichtungen der Börsen.")
     st.caption("Regel: Netto-Fluss (Zufluss − Abfluss) mindestens 2 Standardabweichungen unter seinem 365-Tage-Schnitt → "
                "Signal, 7 Tage aktiv, neue Episode erst nach 10 ruhigen Tagen. Einstieg am Folgetag, Rendite über 7 Tage, "
                "ohne Kosten. Getestet wurden auch: Reserve ±1 % in 30 Tagen, Reserve-Perzentil ≥ 90 / ≤ 10, Zufluss-Spike "
@@ -82,36 +103,55 @@ def page() -> None:
         st.caption("Noch kein Signal seit dem Freeze. Ab ~30 Signalen ist das Ergebnis aussagekräftig (≈ 3–4 pro Jahr "
                    "→ das dauert Jahre; darum zusätzlich in deinem Journal mitführen).")
 
-    st.markdown("##### Alle Abfluss-Spikes im Zeitraum")
-    e = view.loc[view["start_out"]]
-    st.dataframe(pd.DataFrame({"Datum": e.index.strftime("%d.%m.%Y"), "Kurs": e["PriceUSD"].round(0),
-                               "Netto-Fluss BTC": e["net"].round(0), "z": e["netz"].round(2),
-                               "7 T. danach": e["f7"]}).iloc[::-1],
-                 hide_index=True, width="stretch", key="fl_list", column_config={"7 T. danach": PCT})
+    st.markdown("##### Alle grossen Flüsse im Zeitraum")
+    e = view.loc[view["start_out"] | view["start_in"]]
+    tab = pd.DataFrame({"Datum": e.index.strftime("%d.%m.%Y"),
+                        "Art": np.where(e["start_out"], "🟢 Abfluss-Spike (Signal)", "🔴 Zufluss-Spike (nur Info)"),
+                        "Kurs": e["PriceUSD"].round(0), "Zufluss BTC": e["FlowInExNtv"].round(0),
+                        "Abfluss BTC": e["FlowOutExNtv"].round(0), "Netto BTC": e["net"].round(0),
+                        "z": e["netz"].round(2), "7 T. danach": e["f7"], "30 T. danach": e["f30"],
+                        "tiefster Punkt 30 T.": e["dd30"]}).iloc[::-1]
+    st.dataframe(tab, hide_index=True, width="stretch", key="fl_list",
+                 column_config={k: PCT for k in ("7 T. danach", "30 T. danach", "tiefster Punkt 30 T.")})
     st.caption("Vorsicht: Coin Metrics nimmt immer wieder neue Börsen auf und Börsen schichten Wallets um – das kann "
                "Sprünge erzeugen, die keine echten Käufe/Verkäufe sind. Tageswerte: als Kontext für die Woche gedacht, "
                "nicht als Einstiegszeitpunkt. Ich bin kein Finanzberater.")
 
 
 def chart(d: pd.DataFrame, mode: str) -> go.Figure:
-    fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.5, 0.25, 0.25])
+    fig = make_subplots(rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.4, 0.18, 0.24, 0.18])
     fig.add_trace(go.Scatter(x=d.index, y=d["PriceUSD"], name="BTC (USD)", line=dict(color="#e8e8e8", width=1.4)),
                   row=1, col=1)
     fig.add_trace(go.Scatter(x=d.index, y=d["SplyExNtv"] / 1e6, name="Exchange Reserve (Mio. BTC)",
                              line=dict(color="#6c5ce7", width=1.6)), row=2, col=1)
+    fig.add_trace(go.Bar(x=d.index, y=d["FlowInExNtv"] / 1e3, name="Zufluss (Tsd. BTC)", marker_color=RED,
+                         opacity=0.8), row=3, col=1)
+    fig.add_trace(go.Bar(x=d.index, y=-d["FlowOutExNtv"] / 1e3, name="Abfluss (Tsd. BTC)", marker_color=GREEN,
+                         opacity=0.8), row=3, col=1)
+    fig.add_trace(go.Scatter(x=d.index, y=d["net"].rolling(7).sum() / 1e3, name="Netto 7 T. (Tsd. BTC)",
+                             line=dict(color="#fab219", width=1.4)), row=3, col=1)
     z = d["netz"]
     fig.add_trace(go.Bar(x=d.index, y=z, name="Netto-Fluss (z, 365 T.)",
-                         marker_color=np.where(z <= ex.Z_OUT, GREEN, np.where(z > 0, "#9e5a5a", "#5a7a6a"))),
-                  row=3, col=1)
-    fig.add_hline(y=ex.Z_OUT, line=dict(color=GREEN, dash="dash", width=1), row=3, col=1)
+                         marker_color=np.where(z <= ex.Z_OUT, GREEN, np.where(z >= -ex.Z_OUT, RED,
+                                                                               np.where(z > 0, "#9e5a5a", "#5a7a6a")))),
+                  row=4, col=1)
+    fig.add_hline(y=ex.Z_OUT, line=dict(color=GREEN, dash="dash", width=1), row=4, col=1)
+    fig.add_hline(y=-ex.Z_OUT, line=dict(color=RED, dash="dash", width=1), row=4, col=1)
     starts = d.index[d["start_out"]]
     shapes = [dict(type="rect", xref="x", yref="paper", x0=t, x1=t + pd.Timedelta(days=ex.HOLD), y0=0, y1=1,
                    fillcolor=GREEN, opacity=0.35, line_width=0, layer="below") for t in starts]
-    fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name="Abfluss-Spike (7 Tage)",
+    if "start_in" in d:
+        shapes += [dict(type="rect", xref="x", yref="paper", x0=t, x1=t + pd.Timedelta(days=2), y0=0, y1=1,
+                        fillcolor=RED, opacity=0.3, line_width=0, layer="below") for t in d.index[d["start_in"]]]
+    fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name="Abfluss-Spike (Signal, 7 Tage)",
                              marker=dict(symbol="square", size=11, color=GREEN, opacity=0.6)), row=1, col=1)
+    fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name="Zufluss-Spike (nur Info)",
+                             marker=dict(symbol="square", size=11, color=RED, opacity=0.5)), row=1, col=1)
     fig.update_yaxes(type="log", title_text="BTC", row=1, col=1)
     fig.update_yaxes(title_text="Reserve", row=2, col=1)
-    fig.update_yaxes(title_text="Fluss z", row=3, col=1)
-    base_layout(fig, mode, "BTC – Börsenflüsse: grün = grosser Abfluss von den Börsen", height=700)
-    fig.update_layout(bargap=0, shapes=list(fig.layout.shapes) + shapes)
+    fig.update_yaxes(title_text="Zu/Ab", row=3, col=1)
+    fig.update_yaxes(title_text="Fluss z", row=4, col=1)
+    base_layout(fig, mode, "BTC – Börsenflüsse: grün = grosser Abfluss, rot = grosser Zufluss · Balken: Zufluss oben, "
+                "Abfluss unten", height=820)
+    fig.update_layout(bargap=0, barmode="relative", shapes=list(fig.layout.shapes) + shapes)
     return fig
