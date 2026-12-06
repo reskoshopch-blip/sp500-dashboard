@@ -191,7 +191,7 @@ def page() -> None:
                "📱 wischen = nächstes/voriges Modell")
     st.iframe(SWIPE_JS, height=1)        # Wisch-Steuerung (läuft im selben Ursprung wie die App)
     rp, cut, fut = global_replay("ks", "⏪ Replay – ALLE BTC-Modelle gleichzeitig in die Vergangenheit "
-                                       "(Safe Trades, 1h, 4h, 1d · gilt auch für BTC Multi-Timeframe)")
+                                       "(Safe Trades, 1h, 4h, 1d · gilt auch für BTC Multi-Timeframe und CVD-Muster)")
     cut = cut.floor("h") if cut is not None else None
     st.session_state["_ks_rp"] = {"replay": rp, "cut": cut, "future": fut}
     if rp:

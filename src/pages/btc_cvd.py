@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
+from src.components.replay import global_replay
 from src.components.ui import plot, theme_mode
 from src.crypto import audit as au
 from src.crypto import cvd_patterns as cp
@@ -43,10 +44,19 @@ def page() -> None:
         return
     if err:
         st.warning("Nicht alles ladbar: " + " · ".join(f"{k}: {v}" for k, v in err.items()))
-    rp = st.session_state.get("_ks_rp", {})
-    if rp.get("replay") and rp.get("cut") is not None:
-        d = d[d.index <= rp["cut"]]
-        st.caption(f"⏪ Replay aktiv: Stand {rp['cut'].tz_convert('Europe/Zurich'):%d.%m.%Y %H:%M}")
+    rp, cut, fut = global_replay("cv", "⏪ Replay – zurück in die Vergangenheit (gleicher Zeitpunkt wie auf den "
+                                       "anderen BTC-Seiten)")
+    future = None
+    if rp and cut is not None:
+        cut = cut.floor("h")
+        full = d
+        d = full[full.index <= cut]
+        if d.empty:
+            st.warning("Für diesen Zeitpunkt gibt es keine Daten (2-Jahres-Fenster).")
+            return
+        future = full[(full.index > cut) & (full.index <= cut + pd.Timedelta(hours=72))] if fut else None
+        st.caption(f"Stand {cut.tz_convert('Europe/Zurich'):%d.%m.%Y %H:%M} (Zürich) – Status, Muster und Zahlen "
+                   "nur mit Daten bis zu diesem Zeitpunkt" + (" · grau = die 72 Std. danach" if fut else ""))
 
     # ── Live ──
     act = cp.active(d)
@@ -76,7 +86,7 @@ def page() -> None:
     shown = st.multiselect("Muster im Chart", list(cp.PATTERNS), default=[k for k in ("verteilung", "akkumulation", "falle", "falle_bear", "kapitulation")
                                     if f"sig_{k}" in d],
                            format_func=lambda k: cp.PATTERNS[k][0], key="cv_show")
-    plot(chart(d.iloc[-n:], shown, theme_mode()), key="cv_chart")
+    plot(chart(d.iloc[-n:], shown, theme_mode(), future), key="cv_chart")
 
     # ── Zahlen ──
     st.markdown("##### Zahlen je Muster (2 Jahre)")
@@ -118,7 +128,10 @@ def page() -> None:
                "gezielt verzerrt werden (Pump & Ausstieg) – einzelne Spikes nie blind folgen.")
 
 
-def chart(d: pd.DataFrame, shown: list[str], mode: str) -> go.Figure:
+def chart(d: pd.DataFrame, shown: list[str], mode: str, future: pd.DataFrame | None = None) -> go.Figure:
+    cut = d.index[-1]
+    if future is not None and len(future):
+        d = pd.concat([d, future.drop(columns=[c for c in future.columns if c.startswith("sig_")])])
     rows = [("Kurs", 0.34)]
     if "vd_retail" in d:
         rows.append(("Anchored CVD Retail 0–10k", 0.13))
@@ -169,7 +182,7 @@ def chart(d: pd.DataFrame, shown: list[str], mode: str) -> go.Figure:
         col = f"sig_{k}"
         if col not in d:
             continue
-        s = d[col]
+        s = d[col].fillna(False).astype(bool)
         grp = (s != s.shift()).cumsum()
         for _, g in d[s].groupby(grp[s]):
             shapes.append(dict(type="rect", xref="x", yref="paper", x0=g.index[0], x1=g.index[-1] + pd.Timedelta(hours=1),
@@ -177,6 +190,11 @@ def chart(d: pd.DataFrame, shown: list[str], mode: str) -> go.Figure:
         fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name=cp.PATTERNS[k][0],
                                  marker=dict(symbol="square", size=10, color=COLORS.get(k, "#888"), opacity=0.7)),
                       row=1, col=1)
+    if future is not None and len(future):
+        shapes.append(dict(type="rect", xref="x", yref="paper", x0=cut, x1=d.index[-1], y0=0, y1=1,
+                           fillcolor="#888", opacity=0.12, line_width=0, layer="below"))
+        shapes.append(dict(type="line", xref="x", yref="paper", x0=cut, x1=cut, y0=0, y1=1,
+                           line=dict(color="#fab219", width=2, dash="dash")))
     base_layout(fig, mode, "BTC 1h – CVD-Muster (Hintergrund = erkanntes Muster)", height=980)
     fig.update_layout(xaxis_rangeslider_visible=False, bargap=0, barmode="relative", shapes=shapes)
     return fig
