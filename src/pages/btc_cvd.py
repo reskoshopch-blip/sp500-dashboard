@@ -108,23 +108,40 @@ def page() -> None:
 
     keys = [k for k in cp.PATTERNS if f"sig_{k}" in d]
     if keys:
-        sel = st.selectbox("Trades eines Musters ansehen", keys, format_func=lambda k: cp.PATTERNS[k][0],
-                           key="cv_sel")
-        tr = cp.trades(d, sel, kw)
+        st.markdown("##### Trades")
+        sel = st.selectbox("Trades ansehen", ["alle", *keys], key="cv_sel",
+                           format_func=lambda k: "Alle Muster (Long und Short)" if k == "alle" else
+                           f"{cp.PATTERNS[k][0]} ({cp.PATTERNS[k][1]})")
+        parts = []
+        for k in (keys if sel == "alle" else [sel]):
+            t = cp.trades(d, k, kw)
+            if len(t):
+                parts.append(t.assign(Muster=cp.PATTERNS[k][0]))
+        tr = pd.concat(parts).sort_values("Signal") if parts else pd.DataFrame()
         if len(tr):
-            fig = go.Figure(go.Scatter(x=tr["Ausstieg"], y=(np.cumprod(1 + tr["netto"].to_numpy()) - 1) * 100,
-                                       mode="lines+markers", name="Equity netto",
-                                       line=dict(color=COLORS.get(sel, GREEN))))
+            fig = go.Figure()
+            groups = [("Alle", tr)] if sel != "alle" else [("Long", tr[tr["Richtung"] == "Long"]),
+                                                           ("Short", tr[tr["Richtung"] == "Short"])]
+            for nm, g in groups:
+                if len(g):
+                    fig.add_trace(go.Scatter(x=g["Ausstieg"], y=(np.cumprod(1 + g["netto"].to_numpy()) - 1) * 100,
+                                             mode="lines+markers", name=f"{nm} (netto)",
+                                             line=dict(color=COLORS.get(sel) if sel != "alle" else
+                                                       (GREEN if nm == "Long" else RED))))
             fig.add_hline(y=0, line=dict(color="#888", dash="dot"))
-            base_layout(fig, theme_mode(), f"{cp.PATTERNS[sel][0]} – Equity (netto, %)", height=320)
+            title = "Alle Muster" if sel == "alle" else cp.PATTERNS[sel][0]
+            base_layout(fig, theme_mode(), f"{title} – Equity (netto, %)", height=320)
             plot(fig, key="cv_eq")
-            show = tr.assign(Signal=tr["Signal"].dt.tz_convert("Europe/Zurich").dt.strftime("%d.%m.%y %H:%M"),
-                             Einstieg=tr["Einstieg"].dt.tz_convert("Europe/Zurich").dt.strftime("%d.%m.%y %H:%M"),
-                             Ausstieg=tr["Ausstieg"].dt.tz_convert("Europe/Zurich").dt.strftime("%d.%m.%y %H:%M"))
+            if sel == "alle":
+                st.caption("Hinweis: Die Equity «alle» zählt jeden Trade jedes Musters – Muster können gleichzeitig "
+                           "laufen, das ist keine handelbare Gesamtstrategie, nur eine Übersicht.")
+            z = lambda s_: s_.dt.tz_convert("Europe/Zurich").dt.strftime("%d.%m.%y %H:%M")  # noqa: E731
+            show = tr.assign(Signal=z(tr["Signal"]), Einstieg=z(tr["Einstieg"]), Ausstieg=z(tr["Ausstieg"]))
+            show = show[["Signal", "Muster", "Richtung", "Einstieg", "Ausstieg", "brutto", "netto"]]
             st.dataframe(show.iloc[::-1], hide_index=True, width="stretch", key="cv_trades",
                          column_config={"brutto": PCT, "netto": PCT})
         else:
-            st.caption("Keine Trades für dieses Muster.")
+            st.caption("Keine Trades.")
     st.caption("Ich bin kein Finanzberater – statistische Auswertung, keine Empfehlung. Orderflow kann kurzfristig "
                "gezielt verzerrt werden (Pump & Ausstieg) – einzelne Spikes nie blind folgen.")
 
