@@ -124,12 +124,11 @@ def chart(d: pd.DataFrame, mode: str) -> go.Figure:
                   row=1, col=1)
     fig.add_trace(go.Scatter(x=d.index, y=d["SplyExNtv"] / 1e6, name="Exchange Reserve (Mio. BTC)",
                              line=dict(color="#6c5ce7", width=1.6)), row=2, col=1)
-    fig.add_trace(go.Bar(x=d.index, y=d["FlowInExNtv"] / 1e3, name="Zufluss (Tsd. BTC)", marker_color=RED,
-                         opacity=0.8), row=3, col=1)
-    fig.add_trace(go.Bar(x=d.index, y=-d["FlowOutExNtv"] / 1e3, name="Abfluss (Tsd. BTC)", marker_color=GREEN,
-                         opacity=0.8), row=3, col=1)
-    fig.add_trace(go.Scatter(x=d.index, y=d["net"].rolling(7).sum() / 1e3, name="Netto 7 T. (Tsd. BTC)",
-                             line=dict(color="#fab219", width=1.4)), row=3, col=1)
+    net = d["net"] / 1e3
+    fig.add_trace(go.Bar(x=d.index, y=net, name="Delta = Zufluss − Abfluss (Tsd. BTC)",
+                         marker_color=np.where(net < 0, GREEN, RED), opacity=0.85), row=3, col=1)
+    fig.add_trace(go.Scatter(x=d.index, y=d["net"].rolling(7).sum() / 1e3, name="Delta 7 T. (Tsd. BTC)",
+                             line=dict(color="#fab219", width=1.6)), row=3, col=1)
     z = d["netz"]
     fig.add_trace(go.Bar(x=d.index, y=z, name="Netto-Fluss (z, 365 T.)",
                          marker_color=np.where(z <= ex.Z_OUT, GREEN, np.where(z >= -ex.Z_OUT, RED,
@@ -149,9 +148,9 @@ def chart(d: pd.DataFrame, mode: str) -> go.Figure:
                              marker=dict(symbol="square", size=11, color=RED, opacity=0.5)), row=1, col=1)
     fig.update_yaxes(type="log", title_text="BTC", row=1, col=1)
     fig.update_yaxes(title_text="Reserve", row=2, col=1)
-    fig.update_yaxes(title_text="Zu/Ab", row=3, col=1)
+    fig.update_yaxes(title_text="Delta", row=3, col=1)
     fig.update_yaxes(title_text="Fluss z", row=4, col=1)
-    base_layout(fig, mode, "BTC – Börsenflüsse: grün = grosser Abfluss, rot = grosser Zufluss · Balken: Zufluss oben, "
-                "Abfluss unten", height=820)
+    base_layout(fig, mode, "BTC – Börsenflüsse: grün = grosser Abfluss, rot = grosser Zufluss · Delta: rot = mehr hinein, "
+                "grün = mehr hinaus", height=820)
     fig.update_layout(bargap=0, barmode="relative", shapes=list(fig.layout.shapes) + shapes)
     return fig
