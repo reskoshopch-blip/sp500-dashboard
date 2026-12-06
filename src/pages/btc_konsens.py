@@ -197,12 +197,17 @@ def page() -> None:
     if rp:
         st.caption(f"⏪ Alle Reiter zeigen den Stand vom {cut.tz_convert('Europe/Zurich'):%d.%m.%Y %H:%M} (Zürich). "
                    "Innerhalb von 10 Tagen wird nichts neu geladen → flüssiges Durchklicken.")
-    tabs = st.tabs(["🛡️ Safe Trades"] + [f"{tf}  ({len(ks.models_for(tf))}/{ks.SLOTS[tf]})" for tf in ks.SLOTS])
+    st.session_state["_ks_audit"] = {}          # Daten der Reiter für den Audit-Reiter (dieser Durchlauf)
+    tabs = st.tabs(["🛡️ Safe Trades"] + [f"{tf}  ({len(ks.models_for(tf))}/{ks.SLOTS[tf]})" for tf in ks.SLOTS]
+                   + ["🔬 Audit"])
     with tabs[0]:
         safe_tab()
-    for tab, tf in zip(tabs[1:], ks.SLOTS):
+    for tab, tf in zip(tabs[1:-1], ks.SLOTS):
         with tab:
             timeframe_tab(tf)
+    with tabs[-1]:
+        from src.pages.btc_audit import audit_tab
+        audit_tab()
 
 
 def safe_tab() -> None:
@@ -246,6 +251,7 @@ def safe_tab() -> None:
     if d.empty:
         st.warning("Für diesen Zeitpunkt gibt es keine Daten.")
         return
+    st.session_state.setdefault("_ks_audit", {})["safe"] = d
     if replay:
         st.caption(f"Stand {cut.tz_convert('Europe/Zurich'):%d.%m.%Y %H:%M} (Zürich) – alles danach ist "
                    + ("grau dargestellt." if show_future else "verdeckt."))
@@ -379,6 +385,7 @@ def timeframe_tab(tf: str) -> None:
     for tab, m in zip(tabs[1:], models):
         with tab:
             VIEWS[m.key](m, ctx)
+    st.session_state.setdefault("_ks_audit", {})[tf] = ctx
     with tabs[0]:
         if len(models) >= 2:
             konsens_view(ctx, tf)

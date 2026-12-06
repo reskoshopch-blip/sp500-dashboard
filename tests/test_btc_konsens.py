@@ -561,3 +561,69 @@ def test_replay_end_is_blocked_for_cache():
     assert a == b                                            # gleicher Block → gleicher Cache
     assert a >= pd.Timestamp("2026-08-05 17:00", tz="UTC").timestamp() + 72 * 3600
     assert P._rp_end(pd.Timestamp.now(tz="UTC")) <= pd.Timestamp.now(tz="UTC").timestamp()
+
+
+# ── Audit ──
+def _px(n=2000, seed=1, freq="1h"):
+    ix = pd.date_range("2026-01-01", periods=n, freq=freq, tz="UTC")
+    c = 50000 * np.exp(np.cumsum(np.random.default_rng(seed).normal(0, 0.004, n)))
+    return pd.DataFrame({"open": np.r_[c[0], c[:-1]], "high": c * 1.002, "low": c * 0.998, "close": c}, index=ix)
+
+
+def test_audit_trades_next_bar_entry_no_overlap_and_costs():
+    from src.crypto import audit as au
+    px = _px(200)
+    sig = pd.Series(False, index=px.index)
+    sig.iloc[[10, 11, 12, 20, 60]] = True          # 10–12 eine Episode, 20 fällt in offene Position
+    tr = au.trades(sig, px, "Long", 24, fee=0.001, slip=0, fund8h=0)
+    assert list(tr["Signal"]) == [px.index[10], px.index[60]]
+    assert tr["Einstieg"].iloc[0] == px.index[11]                       # nächste Kerze
+    g = px["close"].iloc[34] / px["open"].iloc[11] - 1
+    assert abs(tr["brutto"].iloc[0] - g) < 1e-12 and abs(tr["netto"].iloc[0] - (g - 0.002)) < 1e-12
+    ts = au.trades(sig, px, "Short", 24, fee=0, slip=0, fund8h=0)
+    assert abs(ts["brutto"].iloc[0] + g) < 1e-12
+
+
+def test_audit_metrics_wilson_and_drawdown():
+    from src.crypto import audit as au
+    tr = pd.DataFrame({"netto": [0.1, -0.05, -0.05, 0.02]})
+    m = au.metrics(tr, 365)
+    assert m["Trades"] == 4 and m["Trefferquote"] == 0.5 and m["Verlustserie"] == 2
+    assert m["KI 95 % von"] < 0.5 < m["KI 95 % bis"]
+    assert abs(m["Max. Drawdown"] - (0.95 * 0.95 - 1)) < 1e-12
+    assert abs(m["Profit Factor"] - 0.12 / 0.10) < 1e-12
+
+
+def test_audit_random_baseline_detects_perfect_foresight():
+    from src.crypto import audit as au
+    px = _px(3000, 2)
+    fwd = px["close"].shift(-24) / px["open"].shift(-1) - 1
+    sig = fwd > 0.03                                   # «Zukunftswissen» → muss hoch signifikant sein
+    r, tr = au.evaluate("cheat", sig, px, "Long", 24)
+    assert r["Trades"] > 10 and r["p vs. Zufall"] < 0.01
+    rnd = pd.Series(np.random.default_rng(3).random(3000) < 0.01, index=px.index)
+    r2, _ = au.evaluate("rnd", rnd, px, "Long", 24)
+    assert r2["p vs. Zufall"] > 0.01
+
+
+def test_audit_walk_forward_uses_only_past_and_verdict():
+    from src.crypto import audit as au
+    px = _px(24 * 120, 4)
+    kd = px.copy()
+    kd["score"] = np.random.default_rng(5).integers(-5, 6, len(px)).astype(float)
+    kd["n_long"] = (kd["score"] > 0) * 2
+    kd["n_short"] = (kd["score"] < 0) * 2
+    rounds, oos = au.walk_forward(kd, "Long", (2, 3, 4), 3, 24, 21, 7)
+    assert len(rounds) == (120 - 21) // 7
+    assert (oos["Signal"] >= px.index[0] + pd.Timedelta(days=21)).all()      # nie im ersten Trainingsfenster
+    code, lab, why = au.verdict({"Trades": 5, "Ø netto": 0.01}, None, {"Trades": 0}, 0.5)
+    assert code == 1
+    code, _, _ = au.verdict({"Trades": 80, "Ø netto": 0.01}, {"Trades": 40, "Ø netto": -0.002}, {"Trades": 0}, 0.01)
+    assert code == 2
+    code, _, _ = au.verdict({"Trades": 80, "Ø netto": 0.01}, {"Trades": 40, "Ø netto": 0.004}, {"Trades": 3}, 0.01)
+    assert code == 4
+
+
+def test_audit_freeze_hash_matches_rules():
+    from src.crypto import audit as au
+    assert au.rules_hash() == au.FREEZE_HASH, "konsens.py geändert → Forward-Test ungültig (Freeze bewusst neu setzen)"
