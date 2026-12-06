@@ -23,7 +23,7 @@ if is_cloud():
 from src.components.data import db_exists
 from src.components.ui import CSS
 from src.config import ConfigError, get_settings
-from src.pages import (btc_boden_top, btc_konsens, btc_mtf, btc_signals, idx_boden_top, compare, consensus, cot, data_admin, fundamental, gex, method, ml_backtest, ml_effects, ml_forecast, ml_regime, ml_terminal, ml_top,
+from src.pages import (btc_boden_top, btc_flows, btc_konsens, btc_mtf, btc_signals, idx_boden_top, compare, consensus, cot, data_admin, fundamental, gex, method, ml_backtest, ml_effects, ml_forecast, ml_regime, ml_terminal, ml_top,
                        overview, pizza, champagne, ipo, commodities, hormuz,
                        profile, quality, sectors, table)
 
@@ -107,6 +107,9 @@ if db_exists():
             st.Page(btc_konsens.page, title="BTC Modell-Konsens (neu)", icon=":material/how_to_vote:",
                     url_path="btc-konsens"),
             st.Page(btc_signals.page, title="BTC-Signale", icon=":material/currency_bitcoin:", url_path="btc-signale"),
+        ],
+        "On-Chain": [
+            st.Page(btc_flows.page, title="BTC Börsenflüsse", icon=":material/account_balance:", url_path="btc-flows"),
         ],
         "Daten": [st.Page(quality.page, title="Datenqualität", icon=":material/fact_check:", url_path="qualitaet"),
                   admin, meth],
