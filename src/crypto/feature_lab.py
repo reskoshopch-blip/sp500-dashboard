@@ -28,12 +28,14 @@ N_SHIFT = 1000
 CANDIDATES = {
     "wiki": ("Wikipedia-Aufrufe «Bitcoin»", "Retail-Aufmerksamkeit: viel Interesse = Euphorie, oft nahe Tops", -1),
     "stable": ("Stablecoin-Menge (alle, USD)", "Neues Geld, das bereitsteht, um Krypto zu kaufen", +1),
-    "dvol": ("Implizite Volatilität BTC (Deribit DVOL)", "Erwartete Schwankung: hohe Angst oft nahe Böden", +1),
+    "vix": ("VIX (Angst-Index US-Aktien)", "Erwartete Schwankung: hohe Angst oft nahe Böden, auch bei BTC", +1),
     "nasdaq": ("Nasdaq Composite", "Risikoappetit an den Aktienmärkten", +1),
     "dollar": ("US-Dollar-Index (breit)", "Starker Dollar = weniger Liquidität für riskante Anlagen", -1),
     "realyield": ("Realzins 10 J. (TIPS)", "Höhere Realzinsen machen zinslose Anlagen unattraktiver", -1),
 }
-FRED = {"nasdaq": "NASDAQCOM", "dollar": "DTWEXBGS", "realyield": "DFII10"}
+FRED = {"nasdaq": "NASDAQCOM", "dollar": "DTWEXBGS", "realyield": "DFII10", "vix": "VIXCLS"}
+STOOQ = {"nasdaq": "^ndq", "dollar": "dx.f", "vix": "^vix"}     # Ausweich, wenn FRED nicht antwortet
+# Deribit DVOL wäre besser, sperrt aber US-Server (Streamlit Cloud) mit 403 → nicht nutzbar.
 
 
 # ───────────────────────────── Datenquellen ─────────────────────────────
@@ -76,18 +78,37 @@ def _dvol(c: httpx.Client) -> pd.Series:
 
 
 def _fred(c: httpx.Client, sid: str) -> pd.Series:
-    r = c.get("https://fred.stlouisfed.org/graph/fredgraph.csv", params={"id": sid})
-    r.raise_for_status()
+    last = None
+    for _ in range(3):
+        try:
+            r = c.get("https://fred.stlouisfed.org/graph/fredgraph.csv", params={"id": sid},
+                      timeout=httpx.Timeout(90, connect=20))
+            r.raise_for_status()
+            break
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            time.sleep(2)
+    else:
+        raise last
     d = pd.read_csv(io.StringIO(r.text))
     d.columns = ["date", "v"]
     d["v"] = pd.to_numeric(d["v"], errors="coerce")
     return d.dropna().set_index(pd.to_datetime(d.dropna()["date"]))["v"]
 
 
+def _stooq(c: httpx.Client, sym: str) -> pd.Series:
+    r = c.get("https://stooq.com/q/d/l/", params={"s": sym, "i": "d"}, timeout=httpx.Timeout(60, connect=20))
+    r.raise_for_status()
+    d = pd.read_csv(io.StringIO(r.text))
+    if "Close" not in d:
+        raise ValueError("Stooq: keine Daten")
+    return pd.Series(pd.to_numeric(d["Close"], errors="coerce").to_numpy(), index=pd.to_datetime(d["Date"])).dropna()
+
+
 def fetch_all() -> tuple[pd.DataFrame, dict]:
     err, cols = {}, {}
     with httpx.Client(timeout=40, follow_redirects=True, headers=UA) as c:
-        for k, fn in (("wiki", lambda: _wiki(c)), ("stable", lambda: _stable(c)), ("dvol", lambda: _dvol(c))):
+        for k, fn in (("wiki", lambda: _wiki(c)), ("stable", lambda: _stable(c))):
             try:
                 cols[k] = fn()
             except Exception as exc:  # noqa: BLE001
@@ -96,7 +117,13 @@ def fetch_all() -> tuple[pd.DataFrame, dict]:
             try:
                 cols[k] = _fred(c, sid)
             except Exception as exc:  # noqa: BLE001
-                err[CANDIDATES[k][0]] = str(exc)[:150]
+                if k in STOOQ:
+                    try:
+                        cols[k] = _stooq(c, STOOQ[k])
+                        continue
+                    except Exception as exc2:  # noqa: BLE001
+                        exc = f"FRED: {str(exc)[:60]} · Stooq: {str(exc2)[:60]}"
+                err[CANDIDATES[k][0]] = str(exc)[:160]
     df = pd.DataFrame(cols).sort_index()
     df.index = pd.to_datetime(df.index).tz_localize(None).normalize()
     return df, err
@@ -109,7 +136,7 @@ def transform(raw: pd.DataFrame, index: pd.DatetimeIndex) -> pd.DataFrame:
     x = x.shift(1)
     out = pd.DataFrame(index=x.index)
     for k in raw.columns:
-        s = np.log(x[k].where(x[k] > 0)) if k in ("wiki", "stable", "nasdaq") else x[k]
+        s = np.log(x[k].where(x[k] > 0)) if k in ("wiki", "stable", "nasdaq", "vix") else x[k]
         r = s.rolling(365, min_periods=180)
         out[f"{k}_niveau"] = (s - r.mean()) / r.std()
         out[f"{k}_chg30"] = s.diff(30)

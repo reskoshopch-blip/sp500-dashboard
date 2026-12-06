@@ -19,7 +19,7 @@ N3 = st.column_config.NumberColumn(format="%.3f")
 
 
 @st.cache_data(ttl=12 * 3600, max_entries=1, show_spinner=False)
-def _raw(day: int):
+def _raw(day: int, v: int = 2):
     return fl.fetch_all()
 
 
@@ -44,7 +44,7 @@ def page() -> None:
     if not p.exists():
         st.info("Boden-&-Top-Tabelle fehlt (auf dem PC `btc_boden.bat` laufen lassen).")
         return
-    with st.spinner("Lade Wikipedia, Stablecoins, Deribit, FRED … (erstes Laden ~30 s)"):
+    with st.spinner("Lade Wikipedia, Stablecoins, FRED … (erstes Laden bis ~1 Min.)"):
         raw, err = _raw(int(time.time() // 86400))
         d = _base(p.stat().st_mtime)
     if err:
