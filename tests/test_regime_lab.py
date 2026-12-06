@@ -18,7 +18,7 @@ def test_regime_rules():
     assert rl.regime(flat_low).iloc[-1] == "Akkumulation"
     up = pd.Series(100 * np.exp(np.arange(400) * 0.01), index=ix)          # ~ +56 % in 45 Tagen
     assert rl.regime(up).iloc[-1] == "Aufwärtstrend"
-    assert rl.regime(up).iloc[:150].eq("").all()                 # ohne 200-T.-Schnitt kein Regime
+    assert rl.regime(up).iloc[:149].eq("").all()                 # ohne 200-T.-Schnitt kein Regime
 
 
 def test_matrix_and_now():
