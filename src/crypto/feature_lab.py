@@ -32,7 +32,12 @@ CANDIDATES = {
     "nasdaq": ("Nasdaq Composite", "Risikoappetit an den Aktienmärkten", +1),
     "dollar": ("US-Dollar-Index (breit)", "Starker Dollar = weniger Liquidität für riskante Anlagen", -1),
     "realyield": ("Realzins 10 J. (TIPS)", "Höhere Realzinsen machen zinslose Anlagen unattraktiver", -1),
+    "m2us": ("US-Geldmenge M2", "Mehr Geld im System → steigende Vermögenspreise (These: ~70 T. Vorlauf)", +1),
+    "netliq": ("Fed Net Liquidity", "Fed-Bilanz − Staatskonto (TGA) − Reverse Repo: verfügbare Dollar-Liquidität", +1),
 }
+LEAD_DAYS = 70          # vorher festgelegt: die bekannte These «M2 läuft BTC ~10 Wochen voraus»
+LEAD_KEYS = ("m2us", "netliq")
+RELEASE_LAG = {"m2us": 55}   # Monatswert (Datum = Monatsanfang) erscheint erst ~4 Wochen nach Monatsende
 FRED = {"nasdaq": "NASDAQCOM", "dollar": "DTWEXBGS", "realyield": "DFII10", "vix": "VIXCLS"}
 STOOQ = {"nasdaq": "^ndq", "dollar": "dx.f", "vix": "^vix"}     # Ausweich, wenn FRED nicht antwortet
 # Deribit DVOL wäre besser, sperrt aber US-Server (Streamlit Cloud) mit 403 → nicht nutzbar.
@@ -105,12 +110,31 @@ def _stooq(c: httpx.Client, sym: str) -> pd.Series:
     return pd.Series(pd.to_numeric(d["Close"], errors="coerce").to_numpy(), index=pd.to_datetime(d["Date"])).dropna()
 
 
+def _netliq(c: httpx.Client) -> pd.Series:
+    """WALCL (Mio. $, Mi.) − WTREGEN (Mrd. $, Mi.) − RRPONTSYD (Mrd. $, täglich) in Mrd. $."""
+    walcl = _fred(c, "WALCL") / 1000
+    tga = _fred(c, "WTREGEN")
+    rrp = _fred(c, "RRPONTSYD")
+    ix = pd.date_range(walcl.index.min(), max(walcl.index.max(), rrp.index.max()), freq="D")
+    d = pd.DataFrame({"w": walcl, "t": tga, "r": rrp}).reindex(ix).ffill()
+    d["r"] = d["r"].fillna(0)
+    return (d["w"] - d["t"] - d["r"]).dropna()
+
+
 def fetch_all() -> tuple[pd.DataFrame, dict]:
     err, cols = {}, {}
     with httpx.Client(timeout=40, follow_redirects=True, headers=UA) as c:
         for k, fn in (("wiki", lambda: _wiki(c)), ("stable", lambda: _stable(c))):
             try:
                 cols[k] = fn()
+            except Exception as exc:  # noqa: BLE001
+                err[CANDIDATES[k][0]] = str(exc)[:150]
+        for k, fn in (("m2us", lambda: _fred(c, "M2SL")), ("netliq", lambda: _netliq(c))):
+            try:
+                ser = fn()
+                if k in RELEASE_LAG:
+                    ser.index = ser.index + pd.Timedelta(days=RELEASE_LAG[k])
+                cols[k] = ser
             except Exception as exc:  # noqa: BLE001
                 err[CANDIDATES[k][0]] = str(exc)[:150]
         for k, sid in FRED.items():
@@ -132,14 +156,17 @@ def fetch_all() -> tuple[pd.DataFrame, dict]:
 # ───────────────────────────── Prüfung ─────────────────────────────
 def transform(raw: pd.DataFrame, index: pd.DatetimeIndex) -> pd.DataFrame:
     """Zwei Formen je Kandidat, 1 Tag verzögert, auf Kalendertage gebracht (Wochenenden = letzter Wert)."""
-    x = raw.reindex(pd.date_range(min(raw.index.min(), index.min()), index.max(), freq="D")).ffill(limit=5)
+    x = raw.reindex(pd.date_range(min(raw.index.min(), index.min()), index.max(), freq="D"))
+    x = x.ffill(limit=5).combine_first(x[[c for c in ("m2us",) if c in x]].ffill(limit=45))   # Monatswerte länger
     x = x.shift(1)
     out = pd.DataFrame(index=x.index)
     for k in raw.columns:
-        s = np.log(x[k].where(x[k] > 0)) if k in ("wiki", "stable", "nasdaq", "vix") else x[k]
+        s = np.log(x[k].where(x[k] > 0)) if k in ("wiki", "stable", "nasdaq", "vix", "m2us", "netliq") else x[k]
         r = s.rolling(365, min_periods=180)
         out[f"{k}_niveau"] = (s - r.mean()) / r.std()
         out[f"{k}_chg30"] = s.diff(30)
+        if k in LEAD_KEYS:
+            out[f"{k}_lead70"] = s.diff(90).shift(LEAD_DAYS)          # 3-Monats-Wachstum, 70 Tage vorher
     return out.reindex(index)
 
 
@@ -185,7 +212,8 @@ def evaluate(feats: pd.DataFrame, tg: pd.DataFrame) -> pd.DataFrame:
         if len(f) < 400:
             continue
         mid = f.index[0] + (f.index[-1] - f.index[0]) / 2
-        row = {"Kandidat": name, "Form": "Niveau (z 365 T.)" if form == "niveau" else "Veränderung 30 T.",
+        row = {"Kandidat": name, "Form": {"niveau": "Niveau (z 365 T.)", "chg30": "Veränderung 30 T.",
+                                           "lead70": f"Wachstum 90 T., {LEAD_DAYS} T. Vorlauf"}[form],
                "von": f.index[0], "Begründung": why, "col": col}
         verdicts = []
         for tname, step in (("f7", 7), ("f30", 30), ("risk30", 30)):

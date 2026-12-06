@@ -19,7 +19,7 @@ N3 = st.column_config.NumberColumn(format="%.3f")
 
 
 @st.cache_data(ttl=12 * 3600, max_entries=1, show_spinner=False)
-def _raw(day: int, v: int = 2):
+def _raw(day: int, v: int = 3):
     return fl.fetch_all()
 
 
@@ -44,7 +44,7 @@ def page() -> None:
     if not p.exists():
         st.info("Boden-&-Top-Tabelle fehlt (auf dem PC `btc_boden.bat` laufen lassen).")
         return
-    with st.spinner("Lade Wikipedia, Stablecoins, FRED … (erstes Laden bis ~1 Min.)"):
+    with st.spinner("Lade Wikipedia, Stablecoins, FRED (inkl. M2 und Net Liquidity) … (erstes Laden bis ~1 Min.)"):
         raw, err = _raw(int(time.time() // 86400))
         d = _base(p.stat().st_mtime)
     if err:
@@ -76,8 +76,8 @@ def page() -> None:
                "Zufalls-Test p < 0,005 (Merkmal 1000× zeitlich verschoben – so fallen Schein-Zusammenhänge zweier Trends "
                "raus). 🟡 = nur die Hälften passen, der Zufalls-Test nicht. Gemessen mit erfundenen Zufallsreihen: nur "
                "«beide Hälften» liess 20,6 % Rauschen durch, mit p < 0,005 noch 0,8 %. "
-               "«Risiko 30 T.» = Schwankung der nächsten 30 Tage (nicht die Richtung). Es werden 6 Kandidaten × 2 "
-               "Formen × 3 Ziele = 36 Tests gerechnet – ein, zwei «stabile» können Zufall sein.")
+               "«Risiko 30 T.» = Schwankung der nächsten 30 Tage (nicht die Richtung). Es werden 8 Kandidaten × 2 "
+               "Formen × 3 Ziele (M2/Net Liquidity zusätzlich mit 70-T.-Vorlauf) ≈ 50 Tests gerechnet – ein, zwei «stabile» können Zufall sein.")
 
     passed = ev.loc[ev["Besteht"], "col"].tolist()
     st.markdown("##### 2 · Bringt es dem Modell etwas? (Walk-Forward, Prognose «höher in 30 Tagen»)")
@@ -96,7 +96,8 @@ def page() -> None:
     st.markdown("##### 3 · Ansehen")
     col = st.selectbox("Merkmal", list(feats.columns), key="fl_sel",
                        format_func=lambda c: f"{fl.CANDIDATES[c.rsplit('_', 1)[0]][0]} – "
-                                             f"{'Niveau' if c.endswith('niveau') else 'Veränderung 30 T.'}")
+                                             + {"niveau": "Niveau", "chg30": "Veränderung 30 T.",
+                                                "lead70": "Wachstum 90 T., 70 T. Vorlauf"}[c.rsplit('_', 1)[1]])
     plot(chart(d, feats[col], col, theme_mode()), key="fl_chart")
     with st.expander("YouTube-Klicks und Influencer-Prognosen"):
         st.markdown(
