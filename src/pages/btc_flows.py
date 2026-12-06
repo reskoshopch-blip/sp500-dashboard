@@ -36,7 +36,15 @@ def _extra(f: pd.DataFrame) -> pd.DataFrame:
     f["dd30"] = low / p.shift(-1) - 1
     sig = f["netz"] >= -ex.Z_OUT
     f["start_in"] = sig & ~sig.shift(1, fill_value=False).rolling(ex.GAP, min_periods=1).max().astype(bool)
+    b = f["netz"] <= Z_BODEN                        # streng: nur sehr starke Abflüsse (Boden-Hinweis)
+    f["start_boden"] = b & ~b.shift(1, fill_value=False).rolling(ex.GAP, min_periods=1).max().astype(bool)
+    # NUR zur Auswertung (nutzt die Zukunft): liegt der Tag innerhalb ±10 T. des Tiefs eines 90-Tage-Fensters?
+    lo90 = p.rolling(91, center=True).min()
+    f["near_bot"] = p.rolling(21, center=True).min() <= lo90 * 1.001
     return f
+
+
+Z_BODEN = -3.0     # getestet 2018–21 / 2022–26: 30 % / 31 % nahe 90-T.-Tief (normal 13 % / 18 %); Tops: kein Muster
 
 
 def page() -> None:
@@ -63,10 +71,13 @@ def page() -> None:
         + f"  \nNetto-Fluss {last['net']:+,.0f} BTC (z {last['netz']:+.1f}) · Reserve "
         f"{last['SplyExNtv'] / 1e6:.3f} Mio. BTC · 7 T. {last['res7']:+.2%} · 30 T. {last['res30']:+.2%}".replace(",", "'"))
 
+    strict = st.toggle("🎯 Streng: nur Boden-Hinweise (sehr starker Abfluss, z ≤ −3)", value=True, key="fl_strict")
     span = st.radio("Zeitraum", ["1 Jahr", "3 Jahre", "Alles (ab 2018)"], index=1, horizontal=True, key="fl_span")
     yrs = {"1 Jahr": 1, "3 Jahre": 3}.get(span)
     view = f.loc["2018":] if yrs is None else f[f.index >= f.index.max() - pd.DateOffset(years=yrs)]
-    plot(chart(view, theme_mode()), key="fl_chart")
+    plot(chart(view, theme_mode(), strict), key="fl_chart")
+    if strict:
+        _boden_test(f)
 
     st.markdown("##### Test (Regel vorher festgelegt, je Hälfte getrennt)")
     rows = []
@@ -118,7 +129,27 @@ def page() -> None:
                "nicht als Einstiegszeitpunkt. Ich bin kein Finanzberater.")
 
 
-def chart(d: pd.DataFrame, mode: str) -> go.Figure:
+def _boden_test(f: pd.DataFrame) -> None:
+    st.markdown("##### Streng – wie oft war es wirklich ein Boden?")
+    rows = []
+    for nm, a, b in (("2018–2021", "2018", "2021"), ("2022–heute", "2022", None), ("alles", "2018", None)):
+        s_ = f.loc[a:b] if b else f.loc[a:]
+        s_ = s_[s_["near_bot"].notna() & s_["PriceUSD"].rolling(91, center=True).min().notna()]
+        e = s_.loc[s_["start_boden"]]
+        rows.append({"Zeitraum": nm, "Hinweise": len(e), "nahe 90-T.-Tief": e["near_bot"].mean() if len(e) else np.nan,
+                     "normal": s_["near_bot"].mean(), "7 T. höher": (e["f7"].dropna() > 0).mean() if len(e) else np.nan,
+                     "30 T. höher": (e["f30"].dropna() > 0).mean() if len(e) else np.nan,
+                     "tiefster Punkt 30 T. (Ø)": e["dd30"].mean() if len(e) else np.nan})
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", key="fl_boden",
+                 column_config={k: PCT for k in ("nahe 90-T.-Tief", "normal", "7 T. höher", "30 T. höher",
+                                                 "tiefster Punkt 30 T. (Ø)")})
+    st.caption("«Nahe 90-T.-Tief» = das tiefste Tief eines 90-Tage-Fensters liegt höchstens 10 Tage vor oder NACH dem "
+               "Hinweis – der Boden kann also auch erst noch kommen. Rund 2× häufiger als zufällig, aber 7 von 10 "
+               "Hinweisen sind trotzdem kein Boden. **Tops lassen sich mit Börsenflüssen nicht erkennen** (getestet: "
+               "Abfluss- und Zufluss-Spikes lagen nie öfter als normal an Hochs) – darum zeigt der strenge Modus nur Böden.")
+
+
+def chart(d: pd.DataFrame, mode: str, strict: bool = False) -> go.Figure:
     fig = make_subplots(rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.4, 0.18, 0.24, 0.18])
     fig.add_trace(go.Scatter(x=d.index, y=d["PriceUSD"], name="BTC (USD)", line=dict(color="#e8e8e8", width=1.4)),
                   row=1, col=1)
@@ -136,6 +167,23 @@ def chart(d: pd.DataFrame, mode: str) -> go.Figure:
                   row=4, col=1)
     fig.add_hline(y=ex.Z_OUT, line=dict(color=GREEN, dash="dash", width=1), row=4, col=1)
     fig.add_hline(y=-ex.Z_OUT, line=dict(color=RED, dash="dash", width=1), row=4, col=1)
+    if strict and "start_boden" in d:
+        fig.add_hline(y=Z_BODEN, line=dict(color="#26d9b0", dash="dot", width=1.5), row=4, col=1)
+        shapes = [dict(type="rect", xref="x", yref="paper", x0=t - pd.Timedelta(days=10), x1=t + pd.Timedelta(days=10),
+                       y0=0, y1=1, fillcolor="#26d9b0", opacity=0.22, line_width=0, layer="below")
+                  for t in d.index[d["start_boden"]]]
+        shapes += [dict(type="line", xref="x", yref="paper", x0=t, x1=t, y0=0, y1=1,
+                        line=dict(color="#26d9b0", width=2), layer="below") for t in d.index[d["start_boden"]]]
+        fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name="Boden-Hinweis (±10 Tage)",
+                                 marker=dict(symbol="square", size=11, color="#26d9b0", opacity=0.6)), row=1, col=1)
+        fig.update_yaxes(type="log", title_text="BTC", row=1, col=1)
+        fig.update_yaxes(title_text="Reserve", row=2, col=1)
+        fig.update_yaxes(title_text="Delta", row=3, col=1)
+        fig.update_yaxes(title_text="Fluss z", row=4, col=1)
+        base_layout(fig, mode, "BTC – Börsenflüsse, streng: Linie = sehr starker Abfluss, Fläche = ±10 Tage "
+                    "Boden-Zone", height=820)
+        fig.update_layout(bargap=0, shapes=list(fig.layout.shapes) + shapes)
+        return fig
     starts = d.index[d["start_out"]]
     shapes = [dict(type="rect", xref="x", yref="paper", x0=t, x1=t + pd.Timedelta(days=ex.HOLD), y0=0, y1=1,
                    fillcolor=GREEN, opacity=0.35, line_width=0, layer="below") for t in starts]
