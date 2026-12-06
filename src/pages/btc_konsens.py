@@ -391,8 +391,23 @@ def timeframe_tab(tf: str) -> None:
             konsens_view(ctx, tf)
         else:
             st.caption("Konsens ab 2 Modellen in dieser Zeiteinheit.")
+        if tf == "1d":
+            _attention_daily(ctx)
         with st.expander("Alle Modelle dieser Zeiteinheit"):
             st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+
+
+def _attention_daily(ctx: dict) -> None:
+    """Aufmerksamkeits-Warnung (Wikipedia) im Tages-Konsens – Info, keine Stimme (Regeln bleiben eingefroren)."""
+    from src.components.attention_panel import render as attention
+    from src.config import get_settings
+    p = get_settings().data_dir / "geo" / "btc_boden_top.parquet"
+    if not p.exists():
+        return
+    bt = pd.read_parquet(p)
+    close = pd.Series(bt["close"].to_numpy(), index=pd.to_datetime(bt["d"]))
+    st.divider()
+    attention(close, "ks1d", ctx.get("cut") if ctx.get("replay") else None)
 
 
 def konsens_view(ctx: dict, tf: str = "1h") -> None:

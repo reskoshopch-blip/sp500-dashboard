@@ -73,6 +73,8 @@ def page() -> None:
     if meta.get("confluence"):
         best_signals(meta["confluence"], d)
     plot(chart(d, theme_mode()), "bt_chart")
+    from src.components.attention_panel import render as attention
+    attention(d["close"], "bt")
 
     st.markdown("##### Backtest über die ganze Historie (ab " + meta["since"][:4] + ")")
     bt = pd.DataFrame(meta["backtest"])
