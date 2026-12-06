@@ -16,7 +16,7 @@ def test_regime_rules():
     ix = pd.date_range("2020-01-01", periods=400, freq="D")
     flat_low = pd.Series(np.r_[np.linspace(200, 100, 300), np.full(100, 100.0)], index=ix)
     assert rl.regime(flat_low).iloc[-1] == "Akkumulation"
-    up = pd.Series(np.linspace(100, 400, 400), index=ix)
+    up = pd.Series(100 * np.exp(np.arange(400) * 0.01), index=ix)          # ~ +56 % in 45 Tagen
     assert rl.regime(up).iloc[-1] == "Aufwärtstrend"
     assert rl.regime(up).iloc[:150].eq("").all()                 # ohne 200-T.-Schnitt kein Regime
 
