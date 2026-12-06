@@ -9,6 +9,7 @@ import streamlit as st
 from src.components.ui import plot as _ui_plot
 from src.components.ui import theme_mode
 from src.crypto import audit as au
+from src.crypto import audit_data as ad
 from src.crypto import konsens as ks
 from src.visualization.charts import base_layout
 
@@ -46,6 +47,12 @@ def audit_tab() -> None:
         fund = c[2].number_input("Funding je 8 Std. %", 0.0, 0.2, au.FUND_8H * 100, 0.005, key="au_fund",
                                  format="%.3f") / 100
     kw = dict(fee=fee, slip=slip, fund8h=fund)
+    long = st.toggle("📅 Auf die letzten 2 Jahre testen (erstes Laden dauert 1–3 Min., danach 12 Std. im Speicher)",
+                     value=True, key="au_long")
+    if long:
+        store = _long_store(what)
+        if store is None:
+            return
     if what == "Safe Trades":
         d = store.get("safe")
         if d is None or d.empty:
@@ -59,6 +66,55 @@ def audit_tab() -> None:
             st.info(f"Keine {tf}-Modelldaten geladen.")
             return
         _audit_konsens(tf, ctx, kw)
+
+
+@st.cache_data(ttl=12 * 3600, max_entries=2, show_spinner=False)
+def _long_1h(day: int, bt_mtime: float):
+    from src.pages.btc_konsens import _boden_table
+    try:
+        return ad.build_1h(730, None, _boden_table(bt_mtime) if bt_mtime else None), None
+    except Exception as exc:  # noqa: BLE001
+        return None, str(exc)[:300]
+
+
+@st.cache_data(ttl=12 * 3600, max_entries=2, show_spinner=False)
+def _long_4h(day: int):
+    try:
+        return ad.build_4h(730), None
+    except Exception as exc:  # noqa: BLE001
+        return None, str(exc)[:300]
+
+
+def _long_store(what: str) -> dict | None:
+    """2-Jahres-Daten laden (gecacht) und im Format der Reiter zurückgeben. Replay: nur bis zum Zeitpunkt."""
+    from src.config import get_settings
+    import time
+    day = int(time.time() // 86400)
+    with st.spinner("Lade 2 Jahre Kurse und Hyblock-Daten und rechne alle Modelle neu … (nur beim ersten Mal)"):
+        if what == "4h Konsens":
+            res, err = _long_4h(day)
+        else:
+            bp = get_settings().data_dir / "geo" / "btc_boden_top.parquet"
+            res, err = _long_1h(day, bp.stat().st_mtime if bp.exists() else 0.0)
+    if err or res is None:
+        st.error(f"2-Jahres-Daten nicht abrufbar: {err}")
+        return None
+    g = st.session_state.get("_ks_rp", {})
+    if g.get("replay"):
+        res = ad.cut(res, g.get("cut"))
+        st.caption("⏪ Replay aktiv: geprüft wird nur bis zum eingestellten Zeitpunkt.")
+    if res.get("errors"):
+        st.warning("Nicht alles ladbar: " + " · ".join(f"{k}: {v}" for k, v in res["errors"].items()))
+    with st.expander("Welche Daten sind drin? (pro Modell)"):
+        cov = ad.coverage(res)
+        if len(cov):
+            cov["Modell"] = cov["Modell"].map(lambda k: NAMES.get(k, k))
+        st.dataframe(cov, hide_index=True, width="stretch", key=f"au_cov_{what}")
+        st.caption("Der Konsens zählt nur dort, wo ALLE Modelle Daten haben – das Modell mit der kürzesten Historie "
+                   "bestimmt den Zeitraum.")
+    tf = "4h" if what == "4h Konsens" else "1h"
+    return {tf: {"series": res["series"], "liq_green": bool(st.session_state.get("ks_liq_green", False))},
+            "safe": res.get("safe")}
 
 
 def _status_rules() -> None:
@@ -147,7 +203,7 @@ def _audit_konsens(tf: str, ctx: dict, kw: dict) -> None:
 
     # Walk-Forward je Richtung
     grid = (1, 2, 3) if tf == "4h" else (2, 3, 4, 5)
-    tr_d, te_d = (21, 7) if tf == "1h" else (60, 20)
+    tr_d, te_d = (180, 30) if days > 300 else ((21, 7) if tf == "1h" else (60, 20))
     wf = {}
     for side in ("Long", "Short"):
         dflt = (lt or thr) if side == "Long" else thr
@@ -307,8 +363,8 @@ def _errors_and_next(tf: str, days: float, n: int) -> None:
          "gesucht (Mehrfachtest). Erwartung: live schwächer als im Test."),
         ("Zu geringe Stichprobe", "⚠️" if n < au.MIN_TRADES else "OK",
          f"{n} Konsens-/Gesamt-Trades in {days:.0f} Tagen (Ziel ≥ {au.MIN_TRADES} unabhängige)."),
-        ("Datenprobleme", "⚠️", "Hyblock-Werte können nachträglich korrigiert werden; Reiter laden nur ~62 Tage (1h) "
-         "bzw. ~250 Tage (4h); Modell 9 hängt von einem unsicheren Endpunkt-Namen ab."),
+        ("Datenprobleme", "⚠️", "Hyblock-Werte können nachträglich korrigiert werden; ohne 2-Jahres-Schalter nur ~62 Tage (1h) "
+         "bzw. ~250 Tage (4h); kürzeste Modell-Historie begrenzt den Konsens; Modell 9 hängt von einem unsicheren Endpunkt-Namen ab."),
     ]
     st.dataframe(pd.DataFrame(rows, columns=["Prüfung", "Status", "Detail"]), hide_index=True, width="stretch",
                  key=f"au_err_{tf}")
@@ -316,7 +372,8 @@ def _errors_and_next(tf: str, days: float, n: int) -> None:
     st.markdown(
         "1. **Forward-Test laufen lassen, Regeln nicht anfassen** – einzige saubere Out-of-Sample-Quelle. Ab 30 Trades "
         "pro Richtung aussagekräftig.\n"
-        "2. **Lange Historie fürs Audit laden** (1–2 Jahre statt 62 Tage) und den Walk-Forward darauf rechnen.\n"
+        "2. **Mehr unabhängige Märkte**: dieselben Regeln auf ETH/SOL prüfen – funktioniert eine Edge nur auf BTC, ist "
+        "sie eher Zufall.\n"
         "3. **Signale dauerhaft speichern** (z. B. Supabase), damit der Forward-Test nicht aus dem Ladefenster fällt.\n"
         "4. **Modelle ohne Mehrwert aus dem Konsens nehmen** – aber erst, wenn Ablation UND Forward-Test es bestätigen.\n"
         "5. **Einfachere Variante als Gegner**: z. B. nur CVD-Divergenz allein gegen den ganzen Konsens – gewinnt das "

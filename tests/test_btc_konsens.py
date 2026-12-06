@@ -627,3 +627,25 @@ def test_audit_walk_forward_uses_only_past_and_verdict():
 def test_audit_freeze_hash_matches_rules():
     from src.crypto import audit as au
     assert au.rules_hash() == au.FREEZE_HASH, "konsens.py geändert → Forward-Test ungültig (Freeze bewusst neu setzen)"
+
+
+def test_audit_long_heatmap_blocks_match_full():
+    from src.crypto import audit_data as ad
+    px = _px(3000, 6)
+    px["quote_volume"] = np.random.default_rng(7).gamma(2, 5e8, len(px))
+    full = ks.heatmap_signal(ks.liq_heatmap(px)["frame"])
+    blk = ad.heatmap_long(px, chunk=1000, warm=720)
+    assert len(blk) == len(full) and (blk.index == full.index).all()
+    a, b = full["liq_above"].iloc[800:], blk["liq_above"].iloc[800:]
+    assert np.corrcoef(a, b)[0, 1] > 0.99
+    assert (full["sig_long"] == blk["sig_long"]).mean() > 0.97
+
+
+def test_audit_long_cut_for_replay():
+    from src.crypto import audit_data as ad
+    px = _px(500, 8)
+    res = {"series": {"umr_1h": ks.umr(px)}, "safe": px.assign(x=1), "errors": {}}
+    t = px.index[300]
+    out = ad.cut(res, t)
+    assert out["series"]["umr_1h"].index.max() == t and out["safe"].index.max() == t
+    assert res["series"]["umr_1h"].index.max() == px.index[-1]          # Original unverändert
