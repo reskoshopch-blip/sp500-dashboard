@@ -91,15 +91,7 @@ MODELS: list[Model] = [
           "historisch falsch, zählt trotzdem −1 (Gegengewicht im Konsens). Gesucht, aber nicht gefunden: ein "
           "Short aus diesen Daten (Top-Hitze fällt, Gier + Top-CVD, Gier kühlt ab – alles ohne Vorteil). "
           "90 Tage nach Boden-Score ≥ 4 nur Ø +5,7 % → wirkt über Wochen, nicht Monate."),
-    Model("liqheat_1h", "1h", "Liquidations-Heatmap (Magnet)", "Beide",
-          "Eigene Heatmap wie bei Hyblock: jede Stunde wird ihr Volumen auf die Liquidationspreise von 100×/50×/25×/"
-          "10×/5× verteilt (halb Long unter, halb Short über dem Kurs) und bleibt stehen, bis der Kurs hindurchläuft "
-          "(max. 30 Tage). Ungleichgewicht = Short-Levels in +5 % gegen Long-Levels in −5 %, als 14-Tage-Perzentil. "
-          "> 90 = viel mehr Liquidität oben → Magnet nach oben (Long) · < 10 = Liquidität unten → nach unten (Short). "
-          "Pro Phase ein Signal.",
-          "Noch kein Langzeit-Test: Hyblock bietet die Heatmap nicht als Backtest-Indikator, lange Binance-Kerzen sind "
-          "von hier aus nicht abrufbar → zählt nur 1 Punkt. Test-Tabelle unten mit den geladenen ~100 Tagen. "
-          "Grössen sind eine Schätzung (wie Hyblocks eigenes Mass, keine Dollar)."),
+    # Model 8 «Liquidations-Heatmap» am 06.12.2026 entfernt (Liquidität taugt auf 1h nicht); Code bleibt für die Anzeige.
     Model("flush_1h", "1h", "Liquidations-Flush (Long-Liqs + Market Orders)", "Long",
           "Long-Liquidationen > 97. Perzentil UND Anzahl Market Orders > 97. Perzentil (je 30 Tage, Binance Perp) UND "
           "Kurs in 24 Std. ≥ 3 % gefallen = Panik-Ausverkauf, gehebelte Longs werden rausgespült → Long (+2, 12 Std.). "

@@ -67,12 +67,12 @@ def build_1h(days: int = 730, key: str | None = None, bt: pd.DataFrame | None = 
     series["umr_1h"] = ks.umr(ohlc)
     if bt is not None and len(bt):
         series["bodentop_1h"] = ks.bodentop_hourly(ohlc, bt)
-    hm = _try(err, "Heatmap", lambda: heatmap_long(px))
-    if hm is not None and len(hm):
-        series["liqheat_1h"] = hm
+    # Heatmap (Model 8) seit 06.12.2026 nicht mehr im Konsens → nicht mehr berechnet
     safe = None
     if cvd is not None and len(cvd):
         safe = ks.safe_trades(cvd, ohlc, liq, bt)
+    active = {m.key for m in ks.models_for("1h")}
+    series = {k: v for k, v in series.items() if k in active}
     return {"series": series, "safe": safe, "errors": err, "px": ohlc}
 
 

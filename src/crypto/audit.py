@@ -18,8 +18,8 @@ from scipy import stats
 
 from src.crypto import konsens as ks
 
-FREEZE_UTC = pd.Timestamp("2026-12-06 13:00", tz="UTC")   # ab hier = echter Out-of-Sample-Test (Regeln eingefroren)
-FREEZE_HASH = "f2993f2768c1"                             # Fingerabdruck von konsens.py beim Einfrieren
+FREEZE_UTC = pd.Timestamp("2026-12-06 22:00", tz="UTC")   # ab hier = echter Out-of-Sample-Test (Regeln eingefroren; neu gesetzt 06.12.2026 23:00 nach Entfernen der Heatmap)
+FREEZE_HASH = "5fb5b51f0be0"                             # Fingerabdruck von konsens.py beim Einfrieren
 FEE = 0.0005        # 0,05 % Taker je Seite (Binance USDT-M)
 SLIP = 0.0002       # 0,02 % Slippage je Seite
 FUND_8H = 0.0001    # 0,01 % Funding je 8 Std. – konservativ für beide Richtungen abgezogen

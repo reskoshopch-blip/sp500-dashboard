@@ -321,7 +321,7 @@ def test_cvd_rsi_variant_e_size_buckets():
 def test_model6_short_only_and_common_period():
     import pandas as pd
     from src.crypto import konsens as ks
-    assert ks.SLOTS["1h"] == 9 and len(ks.models_for("1h")) == 9
+    assert ks.SLOTS["1h"] == 9 and len(ks.models_for("1h")) == 8          # Heatmap am 06.12.2026 entfernt
     assert len(ks.models_for("4h")) == 4
     idx = pd.date_range("2026-01-01", periods=50, freq="h", tz="UTC")
     base = pd.DataFrame({"close": 100.0, "high": 101.0, "low": 99.0}, index=idx)

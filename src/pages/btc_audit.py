@@ -161,7 +161,8 @@ def _cost_table(rows_tr: dict[str, pd.DataFrame], hold: int, bh: float, kw: dict
 
 
 def _audit_konsens(tf: str, ctx: dict, kw: dict) -> None:
-    series = {k: v for k, v in ctx["series"].items() if k in ks.WEIGHTS and v is not None and len(v)}
+    active = {m.key for m in ks.models_for(tf)}
+    series = {k: v for k, v in ctx["series"].items() if k in active and v is not None and len(v)}
     filt = tf == "1h" and bool(st.session_state.get("ks_long_filter", True))
     thr = ks.THRESHOLD_4H if tf == "4h" else ks.THRESHOLD
     lt = ks.LONG_THRESHOLD_1H if filt else None
