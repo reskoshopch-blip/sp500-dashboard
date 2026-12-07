@@ -23,7 +23,7 @@ if is_cloud():
 from src.components.data import db_exists
 from src.components.ui import CSS
 from src.config import ConfigError, get_settings
-from src.pages import (btc_boden_top, btc_cvd, btc_feature_lab, btc_flows, btc_whale_regime, btc_konsens, btc_ml, btc_regime_lab, btc_mtf, btc_signals, idx_boden_top, compare, consensus, cot, data_admin, fundamental, gex, method, ml_backtest, ml_effects, ml_forecast, ml_regime, ml_terminal, ml_top,
+from src.pages import (btc_boden_top, btc_cvd, coin_cvd_screener, btc_feature_lab, btc_flows, btc_whale_regime, btc_konsens, btc_ml, btc_regime_lab, btc_mtf, btc_signals, idx_boden_top, compare, consensus, cot, data_admin, fundamental, gex, method, ml_backtest, ml_effects, ml_forecast, ml_regime, ml_terminal, ml_top,
                        overview, pizza, champagne, ipo, commodities, hormuz,
                        profile, quality, sectors, table)
 
@@ -114,6 +114,8 @@ if db_exists():
         ],
         "CVD": [
             st.Page(btc_cvd.page, title="CVD-Muster", icon=":material/waterfall_chart:", url_path="cvd-muster"),
+            st.Page(coin_cvd_screener.page, title="Coin-Screener (Spaghetti)", icon=":material/ssid_chart:",
+                    url_path="coin-screener"),
         ],
         "BTC Lab": [
             st.Page(btc_whale_regime.page, title="Wal-Regime", icon=":material/sailing:", url_path="btc-wal-regime"),
