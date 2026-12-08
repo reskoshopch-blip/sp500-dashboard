@@ -17,7 +17,7 @@ PCT = st.column_config.NumberColumn(format="percent")
 
 
 @st.cache_data(ttl=6 * 3600, max_entries=1, show_spinner=False)
-def _data(bucket: int, v: int = 2):
+def _data(bucket: int, v: int = 3):
     try:
         mlr, close, info = ml.fetch()
         return mlr, close, info, None

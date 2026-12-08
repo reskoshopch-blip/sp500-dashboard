@@ -18,9 +18,9 @@ WIN = 365
 GAP = 10
 PATHS = ("marginLendingRatio", "marginLending", "margin_lending_ratio")
 # exchange=None / coin=None heisst: Parameter weglassen (die API lehnt unbekannte Parameter mit 422 ab)
-PARAM_SETS = ({"exchange": None}, {"exchange": None, "coin": None}, {"coin": None},
-              {"exchange": None, "sort": None}, {"exchange": None, "coin": None, "sort": None},
-              {"exchange": "okx"}, {"exchange": "okx", "coin": None}, {})
+EXCHANGES = ("okx_spot", "okx_margin", "okx_perp_stable", "okx_perp_coin", "okex", "binance_spot",
+             "binance_perp_stable", "binance_margin", "bitfinex", "bitfinex_spot")
+PARAM_SETS = ({"exchange": None},)
 ZONES = {"tief": ("🟢 Tief – Shorts überfüllt", "Rückenwind für Longs", "Long"),
          "hoch": ("🔴 Hoch – Longs überfüllt", "Gefahr, keine neuen Longs", "Short"),
          "neutral": ("⚪ Neutral", "kein Extrem", None)}
@@ -38,8 +38,15 @@ def fetch(days: int = 1090, key: str | None = None) -> tuple[pd.Series, pd.Serie
     mlr = None
     try:
         for path in list(dict.fromkeys(list(PATHS) + ks._catalog_find(h, r"margin"))):
-            # 422 = Endpunkt existiert, aber Parameter falsch → Varianten wie bei der P2P-Prämie durchprobieren
-            for extra in PARAM_SETS:
+            # Hyblock verlangt exchange + coin. Erlaubte Börsen aus /endpointInfo, OKX-Varianten zuerst.
+            try:
+                allowed = h.allowed(path, "exchange")
+            except Exception:  # noqa: BLE001
+                allowed = []
+            info["erlaubte_boersen"] = allowed
+            exs = sorted(dict.fromkeys(list(allowed) + list(EXCHANGES)), key=lambda e: (0 if "okx" in e.lower() else 1))
+            sets = [{"exchange": e} for e in exs] + list(PARAM_SETS)
+            for extra in sets:
                 try:
                     d = ks._paged(h, path, "1d", start, end, **extra)
                 except Exception as exc:  # noqa: BLE001
@@ -47,6 +54,8 @@ def fetch(days: int = 1090, key: str | None = None) -> tuple[pd.Series, pd.Serie
                     info.setdefault("versuche", []).append(f"{path} {extra}: {msg[:90]}")
                     if "404" in msg:
                         break                              # Pfad gibt es nicht → keine weiteren Varianten
+                    if "Exchange i" not in msg and "Invalid ex" not in msg and "exchange" not in msg.lower():
+                        info.setdefault("andere_fehler", []).append(msg[:300])
                     continue
                 s = ks._first_num(d, ("marginLendingRatio", "ratio", "value"))
                 if s is not None and s.notna().sum() > 100:
@@ -57,7 +66,9 @@ def fetch(days: int = 1090, key: str | None = None) -> tuple[pd.Series, pd.Serie
     finally:
         h.close()
     if mlr is None:
-        raise ValueError(f"Margin Lending Ratio nicht gefunden: {info.get('versuche')}")
+        raise ValueError(f"Margin Lending Ratio nicht gefunden. Erlaubte Börsen laut Hyblock: "
+                         f"{info.get('erlaubte_boersen')} · andere Fehler: {info.get('andere_fehler')} · "
+                         f"alle Versuche: {info.get('versuche')}")
     mlr.index = pd.to_datetime(mlr.index, utc=True).tz_localize(None).normalize()
     kl = fetch_klines("BTCUSDT", days, None, None, "1d")
     close = pd.Series(kl["close"].to_numpy(float), index=pd.to_datetime(kl["ts"], utc=True).tz_localize(None).normalize())
