@@ -121,12 +121,76 @@ def page() -> None:
     else:
         st.caption("Keine Trades in diesem Zeitraum.")
 
+    _htf_section(cut)
+
     with st.expander("Regeln (fest, vorher definiert) und Quellen"):
         for name, hold, rule, pre in lf.SIGNALS.values():
             st.markdown(f"**{name}** – {rule}  \n_Vortest: {pre}_")
         st.markdown(f"**{lf.COMBO[0]}** – {lf.COMBO[2]}")
         st.caption(" · ".join(f"{k.replace('_quelle', '')}: {v}" for k, v in info.items() if k.endswith("_quelle")))
     st.caption("Ich bin kein Finanzberater – statistische Auswertung, keine Empfehlung.")
+
+
+@st.cache_data(ttl=6 * 3600, max_entries=1, show_spinner=False)
+def _htf_cached(bucket: int, v: int = 1):
+    return lf.build_htf(lf.fetch_htf(730))
+
+
+def _htf_section(cut) -> None:
+    """Höherer Zeitrahmen: Bid/Ask-Ratio Spot 0–10 % im Tageschart – eigene Anzeige, zählt NICHT zur Kombi."""
+    st.markdown("##### Höherer Zeitrahmen (Tageschart): Bid/Ask-Ratio Spot 0–10 %")
+    st.caption("Dein Hyblock-Filter: > 0,6 = viele Kaufaufträge im Orderbuch (Long-Kontext), < −0,45 = viele "
+               "Verkaufsaufträge (Vorsicht). Nur als Rahmen für die 4h-Signale – zählt nicht zur Kombi oben, damit "
+               "deren Test unverändert bleibt.")
+    try:
+        h = _htf_cached(int(time.time() // (6 * 3600)))
+    except Exception as exc:  # noqa: BLE001
+        st.warning(f"Tages-Orderbuch nicht abrufbar: {str(exc)[:200]}")
+        return
+    if cut is not None:
+        h_view = h[h.index < cut.floor("D")]
+    else:
+        h_view = h
+    if h_view.empty or h_view["ba_ratio"].dropna().empty:
+        st.info("Keine Orderbuch-Daten.")
+        return
+    lastv = h_view["ba_ratio"].dropna()
+    v, t = lastv.iloc[-1], lastv.index[-1]
+    if v > lf.HTF["long"][2]:
+        st.success(f"**🟢 Tages-Orderbuch bullisch** · Ratio {v:+.2f} (Tag {t:%d.%m.})")
+    elif v < lf.HTF["short"][2]:
+        st.error(f"**🔴 Tages-Orderbuch bärisch** · Ratio {v:+.2f} (Tag {t:%d.%m.})")
+    else:
+        st.info(f"**⚪ Tages-Orderbuch neutral** · Ratio {v:+.2f} (Tag {t:%d.%m.})")
+    last_l = h_view.index[h_view["htf_long"]]
+    last_s = h_view.index[h_view["htf_short"]]
+    st.caption((f"Letztes 🟢 {last_l[-1]:%d.%m.%y}" if len(last_l) else "Noch kein 🟢") + " · "
+               + (f"letztes 🔴 {last_s[-1]:%d.%m.%y}" if len(last_s) else "noch kein 🔴")
+               + f" · {int(h_view['htf_long'].sum())} grüne / {int(h_view['htf_short'].sum())} rote Tage in 2 Jahren")
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.6, 0.4])
+    fig.add_trace(go.Candlestick(x=h_view.index, open=h_view["open"], high=h_view["high"], low=h_view["low"],
+                                 close=h_view["close"], name="BTC 1D", increasing_line_color=GREEN,
+                                 decreasing_line_color="#e34948"), row=1, col=1)
+    r = h_view["ba_ratio"]
+    fig.add_trace(go.Bar(x=h_view.index, y=r, name="Bid/Ask 0–10 %",
+                         marker_color=["#1baf7a" if x > 0.6 else "#e34948" if x < -0.45 else
+                                       ("#7f8fd6" if x >= 0 else "#a04545") for x in r.fillna(0)]), row=2, col=1)
+    for y in (0.6, -0.45):
+        fig.add_hline(y=y, line=dict(color="#888", dash="dash", width=1), row=2, col=1)
+    shapes = [dict(type="line", xref="x", yref="paper", x0=t_, x1=t_, y0=0.42, y1=1,
+                   line=dict(color=c, width=1.5)) for col, c in (("htf_long", GREEN), ("htf_short", "#e34948"))
+              for t_ in h_view.index[h_view[col]]]
+    fig.update_yaxes(type="log", row=1, col=1)
+    base_layout(fig, theme_mode(), "BTC 1D – Bid/Ask-Ratio Spot 0–10 % (grün > 0,6 · rot < −0,45)", height=560)
+    fig.update_layout(xaxis_rangeslider_visible=False, bargap=0, shapes=shapes)
+    plot(fig, key="lf_htf_chart")
+    tab = lf.htf_stats(h)
+    if not tab.empty:
+        st.dataframe(tab, hide_index=True, width="stretch", key="lf_htf_stats",
+                     column_config={"Treffer": PCT, "Ø netto": PCT, "Ø Zufall": PCT,
+                                    "p vs. Zufall": st.column_config.NumberColumn(format="%.3f")})
+        st.caption("Test über 2 Jahre mit Tageskerzen: Einstieg am nächsten Tag, Kosten wie oben. Vortest (Hyblock, "
+                   "Binance Spot): nur 12 grüne und 1 roter Tag in 2 Jahren – also eher seltener Rahmen als Signal.")
 
 
 def _shift(delta: pd.Timedelta) -> None:

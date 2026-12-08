@@ -210,3 +210,50 @@ def status(d: pd.DataFrame) -> dict:
     ok = {k: (c in d and d[c].notna().any()) for k, c in avail.items()}
     return {"t": d.index[-1], "active": act, "available": ok, "score": int(d["score"].iloc[-1]),
             "row": d.iloc[-1]}
+
+
+# ---------------------------------------------------------------- Höherer Zeitrahmen (Tageschart), NICHT in der Kombi
+HTF = {"long": ("🟢 Bid/Ask-Ratio Spot 0–10 % > 0,6", "Long", 0.6),
+       "short": ("🔴 Bid/Ask-Ratio Spot 0–10 % < −0,45", "Short", -0.45)}
+HTF_HOLDS = (3, 7)
+
+
+def fetch_htf(days: int = 730, key: str | None = None) -> pd.DataFrame:
+    """Tageskerzen + Bid/Ask-Ratio Binance Spot, Tiefe 0–10 % (wie Jonas' Hyblock-Chart)."""
+    from src.crypto import konsens as ks
+    from src.crypto.btc_signal import fetch_klines
+    kl = fetch_klines("BTCUSDT", days, None, None, "1d")
+    px = pd.DataFrame({c: kl[c].to_numpy(float) for c in ("open", "high", "low", "close")},
+                      index=pd.to_datetime(kl["ts"], utc=True).floor("D"))
+    ob = ks.orderbook_inputs("1d", days, key, None, "0,10", False)
+    ob.index = pd.to_datetime(ob.index, utc=True).floor("D")
+    px = px[~px.index.duplicated(keep="last")]
+    return px.join(ob[~ob.index.duplicated(keep="last")][["ba_ratio"]], how="left")
+
+
+def build_htf(df: pd.DataFrame) -> pd.DataFrame:
+    """Signal am Tagesschluss (Ratio des abgeschlossenen Tages), Einstieg am nächsten Tag."""
+    d = df.copy()
+    d["htf_long"] = (d["ba_ratio"] > HTF["long"][2]).fillna(False)
+    d["htf_short"] = (d["ba_ratio"] < HTF["short"][2]).fillna(False)
+    return d
+
+
+def htf_stats(d: pd.DataFrame) -> pd.DataFrame:
+    px = d[["open", "high", "low", "close"]].dropna()
+    if len(px) < 60:
+        return pd.DataFrame()
+    days = (px.index[-1] - px.index[0]) / pd.Timedelta(days=1)
+    rows = []
+    for k, (name, side, _thr) in HTF.items():
+        for hold in HTF_HOLDS:
+            tr = au.trades(d[f"htf_{k}"].reindex(px.index).fillna(False), px, side, hold)
+            r = au.metrics(tr, days)
+            p, z = au.random_p(px, side, hold, r["Trades"], r.get("Ø netto", np.nan))
+            rows.append({"Signal": name, "Richtung": side, "Halten": f"{hold} Tage", "Trades": r["Trades"],
+                         "Treffer": r.get("Trefferquote"), "Ø netto": r.get("Ø netto"), "Ø Zufall": z,
+                         "p vs. Zufall": p,
+                         "Urteil": "– zu wenig Fälle" if r["Trades"] < 8 else
+                         ("✅ besser als Zufall" if np.isfinite(p) and p < 0.05 and r.get("Ø netto", 0) > 0
+                          else "❌ kein Vorteil")})
+    return pd.DataFrame(rows)

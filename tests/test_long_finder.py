@@ -55,3 +55,15 @@ def test_missing_sources():
     assert not d["sig_crowd_short"].any() and not d["sig_fg_fund"].any() and not d["sig_cvd_div"].any()
     s = lf.status(d)
     assert not s["available"]["crowd_short"] and s["available"]["fund_drop"]
+
+
+def test_htf():
+    rng = np.random.default_rng(1)
+    idx = pd.date_range("2025-01-01", periods=730, freq="D", tz="UTC")
+    c = 80000 * np.exp(np.cumsum(rng.normal(0, 0.03, 730)))
+    df = pd.DataFrame({"open": np.r_[c[0], c[:-1]], "high": c * 1.02, "low": c * 0.98, "close": c,
+                       "ba_ratio": rng.uniform(-0.8, 0.8, 730)}, index=idx)
+    d = lf.build_htf(df)
+    assert (d["htf_long"] == (df["ba_ratio"] > 0.6)).all()
+    t = lf.htf_stats(d)
+    assert len(t) == 4 and set(t["Richtung"]) == {"Long", "Short"}
