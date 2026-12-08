@@ -45,6 +45,12 @@ def page() -> None:
         return
     if err:
         st.warning("Nicht alles ladbar: " + " · ".join(f"{k}: {v}" for k, v in err.items()))
+        if any("429" in str(v) for v in err.values()):
+            st.caption("429 = Hyblock-Anfragelimit kurz überschritten (zu viele Seiten gleichzeitig geladen). "
+                       "1–2 Minuten warten, dann neu laden.")
+        if st.button("🔄 Neu laden", key="cv_reload"):
+            _load.clear()
+            st.rerun()
     rp, cut, fut = global_replay("cv", "⏪ Replay – zurück in die Vergangenheit (gleicher Zeitpunkt wie auf den "
                                        "anderen BTC-Seiten)")
     future = None

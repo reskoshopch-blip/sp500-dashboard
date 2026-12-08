@@ -65,7 +65,7 @@ def fetch(days: int = 365, key: str | None = None) -> tuple[pd.DataFrame, dict]:
         start = end - days * 86400
         for k, paths in PATHS.items():
             for path in list(dict.fromkeys(list(paths) + ks._catalog_find(h, PATTERNS[k]))):
-                for ex in (hb.PERP_EX, "binance_perp_stable", "binance", None):
+                for ex in dict.fromkeys((hb.PERP_EX, None)):
                     try:
                         d = ks._paged(h, path, "15m", start, end, exchange=ex)
                     except Exception as exc:  # noqa: BLE001

@@ -31,6 +31,22 @@ def api_key() -> str | None:
     return k or None
 
 
+_LAST = [0.0]
+MIN_GAP = 0.25          # Sekunden zwischen zwei Anfragen (alle Seiten zusammen, gleicher Prozess)
+
+
+def _throttle() -> None:
+    with _LOCK:
+        wait = _LAST[0] + MIN_GAP - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _LAST[0] = time.monotonic()
+
+
+import threading as _th  # noqa: E402
+_LOCK = _th.Lock()
+
+
 class Hyblock:
     def __init__(self, key: str | None = None, transport: httpx.BaseTransport | None = None, timeout: float = 12):
         self.key = key or api_key()
@@ -42,10 +58,16 @@ class Hyblock:
 
     def get(self, path: str, **params) -> dict:
         params = {k: v for k, v in params.items() if v is not None}
-        for attempt in range(2):
+        waits = (2, 5, 10, 20)                      # Rate-Limit: geduldig wiederholen statt aufgeben
+        for attempt in range(len(waits) + 1):
+            _throttle()
             r = self.c.get(f"/{path}", params=params)
-            if r.status_code == 429 and attempt == 0:
-                time.sleep(2)
+            if r.status_code == 429 and attempt < len(waits):
+                try:
+                    ra = float(r.headers.get("Retry-After", ""))
+                except ValueError:
+                    ra = 0.0
+                time.sleep(min(max(ra, waits[attempt]), 30))
                 continue
             break
         if r.status_code in (401, 403):

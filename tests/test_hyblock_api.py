@@ -74,3 +74,17 @@ def test_probe_bucket(monkeypatch):
     h = hb.Hyblock("k", httpx.MockTransport(handler))
     assert hb.probe_bucket(h, ["0_10k", "0-10K"]) == "0-10K"
     assert hb.RETAIL_BUCKET == "1,2,3" and hb.WHALE_BUCKET == "5,6"
+
+
+def test_rate_limit_retries(monkeypatch):
+    import httpx
+
+    from src.crypto import hyblock_api as hb
+    calls = {"n": 0}
+
+    def handler(req):
+        calls["n"] += 1
+        return httpx.Response(429, json={"detail": "x"}) if calls["n"] < 3 else httpx.Response(200, json={"ok": 1})
+    monkeypatch.setattr(hb.time, "sleep", lambda s: None)
+    h = hb.Hyblock("k", transport=httpx.MockTransport(handler))
+    assert h.get("volumeDelta") == {"ok": 1} and calls["n"] == 3

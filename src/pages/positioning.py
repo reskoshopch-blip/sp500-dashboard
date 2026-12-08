@@ -18,10 +18,19 @@ GREEN, RED = "#1baf7a", "#e34948"
 
 
 @st.cache_data(ttl=6 * 3600, max_entries=3, show_spinner=False)
-def _load(days: int, bucket: int, v: int = 1):
+def _cached(days: int, bucket: int, v: int = 2):
+    df, info = ps.fetch(days)
+    if any(k not in df or df[k].notna().sum() < 500 for k in ("pos", "acc")) and \
+            any("429" in str(x) for x in info.values()):
+        raise RuntimeError(f"Hyblock-Anfragelimit (429) – unvollständig, nicht gespeichert: {info}")
+    return ps.build(df), info
+
+
+def _load(days: int, bucket: int):
+    """Fehler und vom Rate-Limit abgeschnittene Daten werden NICHT gespeichert (sonst 6 Std. kaputt)."""
     try:
-        df, info = ps.fetch(days)
-        return ps.build(df), info, None
+        d, info = _cached(days, bucket)
+        return d, info, None
     except Exception as exc:  # noqa: BLE001
         return None, {}, str(exc)[:2000]
 
@@ -32,13 +41,16 @@ def page() -> None:
                "Veränderung des Long-Anteils über 12 Stunden gegen den Kurs. Vier feste Setups, vorher festgelegt, "
                "mit Einzeltrades, Kosten, Zufallsvergleich und beiden Hälften getestet. Eigenständig – mit keiner "
                "anderen Seite verbunden.")
-    days = st.radio("Testzeitraum", [180, 365, 730], index=1, horizontal=True, key="ps_days",
+    days = st.radio("Testzeitraum", [180, 365, 730], index=0, horizontal=True, key="ps_days",
                     format_func=lambda x: {180: "6 Monate", 365: "1 Jahr", 730: "2 Jahre"}[x],
                     help="2 Jahre lädt rund 70 000 Kerzen je Reihe – erstes Laden dauert länger.")
     with st.spinner("Lade 15-Minuten-Kerzen und Top-Trader-Daten … (erstes Laden 1–3 Min., danach 6 Std. gespeichert)"):
         d, info, err = _load(days, int(time.time() // (6 * 3600)))
     if err or d is None:
-        st.error("Daten nicht abrufbar.")
+        st.error("Daten nicht abrufbar." + (" Hyblock-Anfragelimit (429): 1–2 Minuten warten, dann neu laden."
+                                            if err and "429" in err else ""))
+        if st.button("🔄 Neu laden", key="ps_reload"):
+            st.rerun()
         with st.expander("Details (für Claude)"):
             st.code(err or "keine Daten")
         return
