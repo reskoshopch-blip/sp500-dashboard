@@ -48,6 +48,13 @@ def page() -> None:
         with st.expander("Details (für Claude)"):
             st.json(info)
 
+    full = d
+    cut, fut = _replay(full)
+    if cut is not None:
+        d = full[full.index <= cut]
+        if len(d) < 200:
+            st.warning("Zu wenig Daten vor diesem Zeitpunkt.")
+            return
     s = ps.status(d)
     if s:
         act = [ps.SETUPS[k][0] for k, t in s["active"].items() if t is not None]
@@ -69,12 +76,16 @@ def page() -> None:
     n = {"3 Tage": 3, "2 Wochen": 14, "1 Monat": 30, "3 Monate": 90}[span] * 96
     show = st.multiselect("Setups im Chart", list(ps.SETUPS), default=["short_pos", "long_acc"],
                           format_func=lambda k: ps.SETUPS[k][0], key="ps_show")
-    plot(chart(d.iloc[-n:], show, theme_mode()), key="ps_chart")
+    future = full[(full.index > d.index[-1]) & (full.index <= d.index[-1] + pd.Timedelta(days=3))] \
+        if cut is not None and fut else None
+    plot(chart(d.iloc[-n:], show, theme_mode(), future), key="ps_chart")
     st.caption("Hintergrund = Setup aktiv (rot = Short-Setups, grün = Long-Setups). Unten: Veränderung des "
                "Long-Anteils über 12 Stunden in Prozentpunkten.")
 
     st.markdown("##### Was passierte danach? (Einzeltrades, mit Kosten)")
-    tab = ps.stats(d)
+    if cut is not None:
+        st.caption("Die Statistik nutzt immer den ganzen Testzeitraum – das Replay betrifft Status und Chart.")
+    tab = ps.stats(full)
     if tab.empty:
         st.info("Zu wenig Daten.")
         return
@@ -89,7 +100,7 @@ def page() -> None:
                "mindestens so gut war. ✅ nur mit ≥ 20 Trades, p < 0,05 und beiden Hälften positiv.")
 
     k = st.selectbox("Einzeltrades anzeigen", list(ps.SETUPS), format_func=lambda x: ps.SETUPS[x][0], key="ps_tr")
-    tr = ps.trades(d, k)
+    tr = ps.trades(full, k)
     if len(tr):
         z = lambda s_: pd.to_datetime(s_, utc=True).dt.tz_convert("Europe/Zurich").dt.strftime("%d.%m.%y %H:%M")  # noqa: E731
         view = tr.assign(**{c: z(tr[c]) for c in ("Signal", "Einstieg", "Ausstieg") if c in tr})
@@ -105,10 +116,43 @@ def page() -> None:
     st.caption("Ich bin kein Finanzberater – statistische Auswertung, keine Empfehlung.")
 
 
-def chart(d: pd.DataFrame, show: list[str], mode: str) -> go.Figure:
+def _shift(delta: pd.Timedelta) -> None:
+    ss = st.session_state
+    t = pd.Timestamp.combine(ss["ps_rp_date"], ss["ps_rp_time"]) + delta
+    ss["ps_rp_date"], ss["ps_rp_time"] = t.date(), t.time()
+
+
+def _replay(full: pd.DataFrame) -> tuple[pd.Timestamp | None, bool]:
+    """Eigenes Replay nur für diese Seite (nicht mit den anderen BTC-Seiten verbunden)."""
+    ss = st.session_state
+    if not st.toggle("⏪ Replay", key="ps_replay", help="Nur für diese Seite – zeigt Status und Chart zu einem "
+                                                       "früheren Zeitpunkt, so als wäre jetzt dieser Moment."):
+        return None, True
+    last = full.index[-1].tz_convert("Europe/Zurich")
+    if "ps_rp_date" not in ss:
+        t0 = last - pd.Timedelta(days=7)
+        ss["ps_rp_date"], ss["ps_rp_time"] = t0.date(), t0.floor("15min").time()
+    c = st.columns([2, 2, 1, 1, 1, 1, 1, 1])
+    c[0].date_input("Datum", key="ps_rp_date", max_value=last.date(),
+                    min_value=full.index[0].tz_convert("Europe/Zurich").date())
+    c[1].time_input("Uhrzeit (Zürich)", key="ps_rp_time", step=900)
+    for col, (lab, dl, k) in zip(c[2:], (("◀◀", -pd.Timedelta(days=1), "b1"), ("◀ 4h", -pd.Timedelta(hours=4), "b2"),
+                                         ("◀", -pd.Timedelta(minutes=15), "b3"), ("▶", pd.Timedelta(minutes=15), "b4"),
+                                         ("4h ▶", pd.Timedelta(hours=4), "b5"), ("▶▶", pd.Timedelta(days=1), "b6"))):
+        col.button(lab, key=f"ps_{k}", on_click=_shift, args=(dl,), width="stretch")
+    fut = st.checkbox("Zeigen, was danach passierte (3 Tage)", key="ps_rp_future")
+    t = pd.Timestamp.combine(ss["ps_rp_date"], ss["ps_rp_time"]).tz_localize("Europe/Zurich").tz_convert("UTC")
+    return t, bool(fut)
+
+
+def chart(d: pd.DataFrame, show: list[str], mode: str, future: pd.DataFrame | None = None) -> go.Figure:
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.65, 0.35])
     fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
                                  name="BTC 15m", increasing_line_color=GREEN, decreasing_line_color=RED), row=1, col=1)
+    if future is not None and len(future):
+        fig.add_trace(go.Candlestick(x=future.index, open=future["open"], high=future["high"], low=future["low"],
+                                     close=future["close"], name="danach", increasing_line_color="#9a9a9a",
+                                     decreasing_line_color="#5a5a5a", opacity=0.6), row=1, col=1)
     for col, nm, c in (("pos12", "Positions 12 h", "#3ec43e"), ("acc12", "Accounts 12 h", "#5b8def")):
         if col in d and d[col].notna().any():
             fig.add_trace(go.Scatter(x=d.index, y=d[col], name=nm, line=dict(color=c, width=1.3)), row=2, col=1)
@@ -126,6 +170,9 @@ def chart(d: pd.DataFrame, show: list[str], mode: str) -> go.Figure:
             shapes.append(dict(type="rect", xref="x", yref="paper", x0=g.index[0],
                                x1=g.index[-1] + pd.Timedelta(minutes=15), y0=0, y1=1, fillcolor=color,
                                opacity=0.18, line_width=0, layer="below"))
+    if future is not None and len(future):
+        shapes.append(dict(type="line", xref="x", yref="paper", x0=d.index[-1], x1=d.index[-1], y0=0, y1=1,
+                           line=dict(color="#fab219", width=2, dash="dash")))
     base_layout(fig, mode, "BTC 15m – Top-Trader-Positionierung", height=680)
     fig.update_layout(xaxis_rangeslider_visible=False, shapes=shapes)
     return fig
