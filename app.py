@@ -23,7 +23,7 @@ if is_cloud():
 from src.components.data import db_exists
 from src.components.ui import CSS
 from src.config import ConfigError, get_settings
-from src.pages import (btc_boden_top, btc_cvd, coin_cvd_screener, btc_feature_lab, btc_flows, btc_whale_regime, btc_market_phase, positioning, long_finder, btc_konsens, btc_ml, btc_regime_lab, btc_mtf, btc_signals, idx_boden_top, compare, consensus, cot, data_admin, fundamental, gex, method, ml_backtest, ml_effects, ml_forecast, ml_regime, ml_terminal, ml_top,
+from src.pages import (btc_boden_top, btc_cvd, coin_cvd_screener, btc_feature_lab, btc_flows, btc_whale_regime, btc_market_phase, positioning, long_finder, accum_scalp, btc_konsens, btc_ml, btc_regime_lab, btc_mtf, btc_signals, idx_boden_top, compare, consensus, cot, data_admin, fundamental, gex, method, ml_backtest, ml_effects, ml_forecast, ml_regime, ml_terminal, ml_top,
                        overview, pizza, champagne, ipo, commodities, hormuz,
                        profile, quality, sectors, table)
 
@@ -121,6 +121,8 @@ if db_exists():
             st.Page(positioning.page, title="Top-Trader-Setups (15m)", icon=":material/groups:",
                     url_path="top-trader-setups"),
             st.Page(long_finder.page, title="Long-Finder", icon=":material/trending_up:", url_path="long-finder"),
+            st.Page(accum_scalp.page, title="Akkumulations-Scalps (15m)", icon=":material/bolt:",
+                    url_path="akkumulations-scalps"),
         ],
         "BTC Lab": [
             st.Page(btc_market_phase.page, title="Marktphasen (ML)", icon=":material/explore:",
