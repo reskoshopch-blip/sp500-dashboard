@@ -37,8 +37,10 @@ COMBO = ("⭐ Kombi: mindestens 2 Signale gleichzeitig", 3 * BAR_DAY,
          "Mindestens 2 der Signale oben sind in den letzten 24 h aktiv → Long 3 Tage")
 PATHS = {"glob": ("globalAccounts", "globalAccount", "globalLongShortAccounts"),
          "acc": ("topTraderAccounts", "topTraderAccount", "topTradersAccounts"),
-         "fund": ("fundingRate", "funding", "fundingRates")}
-PATTERNS = {"glob": r"global.*account", "acc": r"top.?trader.*account", "fund": r"funding"}
+         "fund": ("fundingRate", "funding", "fundingRates"),
+         "pos": ("topTraderPositions", "topTraderPosition", "topTradersPositions")}
+PATTERNS = {"glob": r"global.*account", "acc": r"top.?trader.*account", "fund": r"funding",
+            "pos": r"top.?trader.*position"}
 
 
 def _pick(d: pd.DataFrame, prefer: tuple[str, ...]):

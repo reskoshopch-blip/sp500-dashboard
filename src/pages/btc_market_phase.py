@@ -150,6 +150,8 @@ def page() -> None:
                                     "BTC Start": st.column_config.NumberColumn(format="%.0f"),
                                     "BTC Ende": st.column_config.NumberColumn(format="%.0f")})
 
+    _setup_section(full)
+
     with st.expander("Regeln (fest, vorher definiert)"):
         for k in mp.ORDER:
             name, _s, rule, _c, txt = mp.PHASES[k]
@@ -159,6 +161,63 @@ def page() -> None:
         if err.get("_mlr_quelle"):
             st.caption(f"Margin Lending Quelle: {err['_mlr_quelle']}")
     st.caption("Ich bin kein Finanzberater – statistische Auswertung, keine Empfehlung.")
+
+
+@st.cache_data(ttl=6 * 3600, max_entries=1, show_spinner=False)
+def _setup_raw(bucket: int, v: int = 1):
+    from src.crypto import phase_setup as pz
+    df, info = pz.fetch(730)
+    if any("429" in str(x) for x in info.values()):
+        raise RuntimeError(f"Hyblock-Anfragelimit (429) – unvollständig, nicht gespeichert: {info}")
+    return df, info
+
+
+def _setup_section(full: pd.DataFrame) -> None:
+    """Akkumulations-Muster (1h) nur in der Phase «Bullische Akkumulation» – Test mit Einzeltrades."""
+    from src.crypto import phase_setup as pz
+    st.markdown("##### 4 · Setup in der Phase: Akkumulation + Orderflow (1h)")
+    st.caption("Dein Muster im Stundenchart – Kurs 12 h ≤ −0,5 %, Wale (Top Trader Positions) 12 h ≥ +1,5, Bid/Ask Spot "
+               "0–2 % im 6-h-Schnitt ≥ +0,1 – aber NUR, wenn die Tages-Marktphase vom Vortag «Bullische Akkumulation» "
+               "ist. Regeln vorher festgelegt. Ohne Phasen-Filter war das Muster im Vortest ein Münzwurf (~50 %).")
+    if not st.toggle("Laden (1h-Daten, 2 Jahre – ca. 1 Min.)", key="mp_setup_on"):
+        return
+    with st.spinner("Lade 1h-Kerzen, Top-Trader-Positions und Orderbuch …"):
+        try:
+            df, info = _setup_raw(int(time.time() // (6 * 3600)))
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"Nicht ladbar: {str(exc)[:300]}")
+            if st.button("🔄 Neu laden", key="mp_setup_reload"):
+                st.rerun()
+            return
+    miss = [c for c in ("pos", "ba_ratio") if c not in df or df[c].notna().sum() < 200]
+    if miss:
+        st.warning(f"Fehlende Daten: {', '.join(miss)}")
+        with st.expander("Details (für Claude)"):
+            st.json(info)
+        return
+    d = pz.build(df, full["phase"].dropna())
+    n_days = int(full["phase"].eq("akkumulation").sum())
+    st.caption(f"Tage in der Phase Akkumulation (ganzer Zeitraum): {n_days} · Muster-Stunden gesamt: "
+               f"{int(d['sig_muster'].sum())} · davon in Akkumulation: {int(d['sig_akku'].sum())}")
+    now = d.iloc[-6:]
+    if now["sig_akku"].any():
+        st.success("**🟢 Setup aktiv:** Akkumulations-Phase + Muster in den letzten 6 Stunden.")
+    elif now["sig_muster"].any():
+        st.info(f"Muster aktiv, aber Phase vom Vortag ist «{d['phase_prev'].iloc[-1]}» – kein Setup.")
+    tab = pz.stats(d)
+    if not tab.empty:
+        st.dataframe(tab.drop(columns=["key"]), hide_index=True, width="stretch", key="mp_setup_tab",
+                     column_config={"Treffer": PCT, "Ø netto": PCT, "Ø Zufall": PCT,
+                                    "p vs. Zufall": P3, "Profit Factor": st.column_config.NumberColumn(format="%.2f")})
+        st.caption("Einzeltrades: Einstieg nächste 1h-Kerze, feste Haltedauer, eine Position, Kosten wie im Audit. "
+                   "«Ø Zufall» = gleich viele Longs zu zufälligen Stunden.")
+    tr = pz.trades(d, "akku", 72)
+    if len(tr):
+        with st.expander(f"Einzeltrades «Muster + Akkumulation», 3 Tage ({len(tr)})"):
+            z = lambda s_: pd.to_datetime(s_, utc=True).dt.tz_convert("Europe/Zurich").dt.strftime("%d.%m.%y %H:%M")  # noqa: E731
+            st.dataframe(tr.assign(**{c: z(tr[c]) for c in ("Signal", "Einstieg", "Ausstieg")}).iloc[::-1],
+                         hide_index=True, width="stretch", key="mp_setup_tr",
+                         column_config={"brutto": PCT, "netto": PCT})
 
 
 def chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -> go.Figure:
