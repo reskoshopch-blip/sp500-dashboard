@@ -41,6 +41,8 @@ def _hourly(sig: pd.Series, grid: pd.DatetimeIndex, bar: pd.Timedelta, active_h:
     if sig is None or not len(sig):
         return pd.Series(False, index=grid)
     s = sig.fillna(False).astype(bool)
+    idx = pd.DatetimeIndex(s.index)
+    s.index = idx.tz_localize("UTC") if idx.tz is None else idx.tz_convert("UTC")   # Tageswerte kommen ohne Zeitzone
     s.index = s.index + bar - pd.Timedelta(1, "ns")            # Stunde, in der die Kerze schliesst
     s = s.groupby(s.index.floor("h")).max()
     s = s.reindex(s.index.union(grid)).sort_index()

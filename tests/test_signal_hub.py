@@ -93,7 +93,9 @@ def test_collect_wiring(monkeypatch):
     d15.index = d15.index + (end - d15.index[-1])
     d15["acc"] = 50 + np.cumsum(rng.normal(0, 0.6, len(d15)))
     monkeypatch.setattr(az, "fetch", lambda days, key=None: (d15, {}))
-    monkeypatch.setattr(mp, "fetch", lambda days, key=None: (ohlc("D", 700), {}))
+    daily = ohlc("D", 700)
+    daily.index = daily.index.tz_localize(None).normalize()             # wie mp.fetch: ohne Zeitzone
+    monkeypatch.setattr(mp, "fetch", lambda days, key=None: (daily, {}))
     d, info = sh.collect(60)
     assert not info, info
     assert d.index.equals(px1.index)
