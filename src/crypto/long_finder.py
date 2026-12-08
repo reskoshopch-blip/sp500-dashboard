@@ -215,8 +215,11 @@ def status(d: pd.DataFrame) -> dict:
 
 
 # ---------------------------------------------------------------- Höherer Zeitrahmen (Tageschart), NICHT in der Kombi
-HTF = {"long": ("🟢 Bid/Ask-Ratio Spot 0–10 % > 0,6", "Long", 0.6),
-       "short": ("🔴 Bid/Ask-Ratio Spot 0–10 % < −0,45", "Short", -0.45)}
+HTF = {"long": ("🟢 stark: Bid/Ask Spot 0–10 % > 0,6", "Long", 0.6),
+       "short": ("🔴 stark: Bid/Ask Spot 0–10 % < −0,45", "Short", -0.45),
+       "long_w": ("🟩 klein: Bid/Ask Spot 0–10 % > 0,4", "Long", 0.4),
+       "short_w": ("🟥 klein: Bid/Ask Spot 0–10 % < −0,2", "Short", -0.2)}
+# «klein» = die schwächeren Schwellen aus dem Tages-Konsens (dort seit Wochen fest) – nicht neu gesucht
 HTF_HOLDS = (3, 7)
 
 
@@ -236,8 +239,8 @@ def fetch_htf(days: int = 730, key: str | None = None) -> pd.DataFrame:
 def build_htf(df: pd.DataFrame) -> pd.DataFrame:
     """Signal am Tagesschluss (Ratio des abgeschlossenen Tages), Einstieg am nächsten Tag."""
     d = df.copy()
-    d["htf_long"] = (d["ba_ratio"] > HTF["long"][2]).fillna(False)
-    d["htf_short"] = (d["ba_ratio"] < HTF["short"][2]).fillna(False)
+    for k, (_n, side, thr) in HTF.items():
+        d[f"htf_{k}"] = ((d["ba_ratio"] > thr) if side == "Long" else (d["ba_ratio"] < thr)).fillna(False)
     return d
 
 

@@ -157,16 +157,21 @@ def _htf_section(cut) -> None:
     lastv = h_view["ba_ratio"].dropna()
     v, t = lastv.iloc[-1], lastv.index[-1]
     if v > lf.HTF["long"][2]:
-        st.success(f"**🟢 Tages-Orderbuch bullisch** · Ratio {v:+.2f} (Tag {t:%d.%m.})")
+        st.success(f"**🟢 Tages-Orderbuch stark bullisch** · Ratio {v:+.2f} (Tag {t:%d.%m.})")
     elif v < lf.HTF["short"][2]:
-        st.error(f"**🔴 Tages-Orderbuch bärisch** · Ratio {v:+.2f} (Tag {t:%d.%m.})")
+        st.error(f"**🔴 Tages-Orderbuch stark bärisch** · Ratio {v:+.2f} (Tag {t:%d.%m.})")
+    elif v > lf.HTF["long_w"][2]:
+        st.success(f"**🟩 Tages-Orderbuch leicht bullisch (kleines Signal)** · Ratio {v:+.2f} (Tag {t:%d.%m.})")
+    elif v < lf.HTF["short_w"][2]:
+        st.warning(f"**🟥 Tages-Orderbuch leicht bärisch (kleines Signal)** · Ratio {v:+.2f} (Tag {t:%d.%m.})")
     else:
         st.info(f"**⚪ Tages-Orderbuch neutral** · Ratio {v:+.2f} (Tag {t:%d.%m.})")
     last_l = h_view.index[h_view["htf_long"]]
     last_s = h_view.index[h_view["htf_short"]]
     st.caption((f"Letztes 🟢 {last_l[-1]:%d.%m.%y}" if len(last_l) else "Noch kein 🟢") + " · "
                + (f"letztes 🔴 {last_s[-1]:%d.%m.%y}" if len(last_s) else "noch kein 🔴")
-               + f" · {int(h_view['htf_long'].sum())} grüne / {int(h_view['htf_short'].sum())} rote Tage in 2 Jahren")
+               + f" · stark: {int(h_view['htf_long'].sum())} grüne / {int(h_view['htf_short'].sum())} rote Tage · "
+               f"klein: {int(h_view['htf_long_w'].sum())} grüne / {int(h_view['htf_short_w'].sum())} rote Tage")
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.6, 0.4])
     fig.add_trace(go.Candlestick(x=h_view.index, open=h_view["open"], high=h_view["high"], low=h_view["low"],
                                  close=h_view["close"], name="BTC 1D", increasing_line_color=GREEN,
@@ -175,11 +180,16 @@ def _htf_section(cut) -> None:
     fig.add_trace(go.Bar(x=h_view.index, y=r, name="Bid/Ask 0–10 %",
                          marker_color=["#1baf7a" if x > 0.6 else "#e34948" if x < -0.45 else
                                        ("#7f8fd6" if x >= 0 else "#a04545") for x in r.fillna(0)]), row=2, col=1)
-    for y in (0.6, -0.45):
-        fig.add_hline(y=y, line=dict(color="#888", dash="dash", width=1), row=2, col=1)
-    shapes = [dict(type="line", xref="x", yref="paper", x0=t_, x1=t_, y0=0.42, y1=1,
-                   line=dict(color=c, width=1.5)) for col, c in (("htf_long", GREEN), ("htf_short", "#e34948"))
-              for t_ in h_view.index[h_view[col]]]
+    for y, dsh in ((0.6, "dash"), (-0.45, "dash"), (0.4, "dot"), (-0.2, "dot")):
+        fig.add_hline(y=y, line=dict(color="#888", dash=dsh, width=1), row=2, col=1)
+    show_small = st.checkbox("Kleine Signale anzeigen (> 0,4 / < −0,2)", value=True, key="lf_htf_small")
+    lines = [("htf_long", GREEN, 2.0, 1.0), ("htf_short", "#e34948", 2.0, 1.0)]
+    if show_small:
+        lines = [("htf_long_w", GREEN, 1.0, 0.35), ("htf_short_w", "#e34948", 1.0, 0.35)] + lines
+    shapes = [dict(type="line", xref="x", yref="paper", x0=t_, x1=t_, y0=0.42, y1=1, opacity=op,
+                   line=dict(color=c, width=w)) for col, c, w, op in lines
+              for t_ in h_view.index[h_view[col] & ~(h_view.get("htf_long", False) & col.endswith("_w"))
+                                     & ~(h_view.get("htf_short", False) & col.endswith("_w"))]]
     fig.update_yaxes(type="log", row=1, col=1)
     base_layout(fig, theme_mode(), "BTC 1D – Bid/Ask-Ratio Spot 0–10 % (grün > 0,6 · rot < −0,45)", height=560)
     fig.update_layout(xaxis_rangeslider_visible=False, bargap=0, shapes=shapes)
@@ -190,7 +200,8 @@ def _htf_section(cut) -> None:
                      column_config={"Treffer": PCT, "Ø netto": PCT, "Ø Zufall": PCT,
                                     "p vs. Zufall": st.column_config.NumberColumn(format="%.3f")})
         st.caption("Test über 2 Jahre mit Tageskerzen: Einstieg am nächsten Tag, Kosten wie oben. Vortest (Hyblock, "
-                   "Binance Spot): nur 12 grüne und 1 roter Tag in 2 Jahren – also eher seltener Rahmen als Signal.")
+                   "Binance Spot): stark nur 12 grüne und 1 roter Tag in 2 Jahren. «Klein» = die schwächeren Schwellen "
+                   "aus dem Tages-Konsens (0,4 / −0,2) – mehr Fälle, dafür schwächer. Dünne, blasse Linien im Chart.")
 
 
 def _shift(delta: pd.Timedelta) -> None:

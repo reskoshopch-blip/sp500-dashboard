@@ -66,7 +66,7 @@ def test_htf():
     d = lf.build_htf(df)
     assert (d["htf_long"] == (df["ba_ratio"] > 0.6)).all()
     t = lf.htf_stats(d)
-    assert len(t) == 4 and set(t["Richtung"]) == {"Long", "Short"}
+    assert len(t) == 8 and set(t["Richtung"]) == {"Long", "Short"}
 
 
 def test_fetch_htf_series_index(monkeypatch):
