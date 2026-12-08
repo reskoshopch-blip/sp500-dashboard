@@ -17,19 +17,21 @@ PCT = st.column_config.NumberColumn(format="percent")
 
 
 @st.cache_data(ttl=6 * 3600, max_entries=1, show_spinner=False)
-def _data(bucket: int):
+def _data(bucket: int, v: int = 2):
     try:
         mlr, close, info = ml.fetch()
         return mlr, close, info, None
     except Exception as exc:  # noqa: BLE001
-        return None, None, {}, str(exc)[:250]
+        return None, None, {}, str(exc)[:3000]
 
 
 def render(key: str, cut: pd.Timestamp | None = None, chart_days: int = 730) -> None:
     st.markdown("##### ⚖️ Margin Lending Ratio (Positionierung, konträr)")
     mlr, close, info, err = _data(int(time.time() // (6 * 3600)))
     if err or mlr is None:
-        st.caption(f"Margin Lending Ratio nicht abrufbar: {err}")
+        st.caption("Margin Lending Ratio nicht abrufbar.")
+        with st.expander("Details (für Claude)"):
+            st.code(err or "keine Daten")
         return
     d = ml.build(mlr, close)
     if cut is not None:

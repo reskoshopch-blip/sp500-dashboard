@@ -17,6 +17,10 @@ LOW, HIGH = 10, 90
 WIN = 365
 GAP = 10
 PATHS = ("marginLendingRatio", "marginLending", "margin_lending_ratio")
+# exchange=None / coin=None heisst: Parameter weglassen (die API lehnt unbekannte Parameter mit 422 ab)
+PARAM_SETS = ({"exchange": None}, {"exchange": None, "coin": None}, {"coin": None},
+              {"exchange": None, "sort": None}, {"exchange": None, "coin": None, "sort": None},
+              {"exchange": "okx"}, {"exchange": "okx", "coin": None}, {})
 ZONES = {"tief": ("🟢 Tief – Shorts überfüllt", "Rückenwind für Longs", "Long"),
          "hoch": ("🔴 Hoch – Longs überfüllt", "Gefahr, keine neuen Longs", "Short"),
          "neutral": ("⚪ Neutral", "kein Extrem", None)}
@@ -34,14 +38,21 @@ def fetch(days: int = 1090, key: str | None = None) -> tuple[pd.Series, pd.Serie
     mlr = None
     try:
         for path in list(dict.fromkeys(list(PATHS) + ks._catalog_find(h, r"margin"))):
-            try:
-                d = ks._paged(h, path, "1d", start, end, exchange=None)
-            except Exception as exc:  # noqa: BLE001
-                info.setdefault("versuche", []).append(f"{path}: {str(exc)[:60]}")
-                continue
-            s = ks._first_num(d, ("marginLendingRatio", "ratio", "value"))
-            if s is not None and s.notna().sum() > 100:
-                mlr, info["path"] = s, path
+            # 422 = Endpunkt existiert, aber Parameter falsch → Varianten wie bei der P2P-Prämie durchprobieren
+            for extra in PARAM_SETS:
+                try:
+                    d = ks._paged(h, path, "1d", start, end, **extra)
+                except Exception as exc:  # noqa: BLE001
+                    msg = str(exc)
+                    info.setdefault("versuche", []).append(f"{path} {extra}: {msg[:90]}")
+                    if "404" in msg:
+                        break                              # Pfad gibt es nicht → keine weiteren Varianten
+                    continue
+                s = ks._first_num(d, ("marginLendingRatio", "ratio", "value"))
+                if s is not None and s.notna().sum() > 100:
+                    mlr, info["path"] = s, f"{path} {extra or ''}".strip()
+                    break
+            if mlr is not None:
                 break
     finally:
         h.close()
