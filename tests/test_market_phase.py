@@ -69,3 +69,13 @@ def test_placebo_detects_real_effect():
     f = pd.Series(rng.normal(0, 0.05, n)) + m * 0.08
     assert mp.placebo_p(m, f, +1, 300) < 0.01
     assert mp.placebo_p(pd.Series(np.roll(m, 37)), pd.Series(rng.normal(0, 0.05, n)), +1, 300) > 0.01
+
+
+def test_ml_placebo():
+    rng = np.random.default_rng(3)
+    n = 600
+    y = (rng.random(n) > 0.5).astype(float)
+    good = pd.DataFrame({"p": y * 0.3 + rng.random(n) * 0.7, "y": y})
+    noise = pd.DataFrame({"p": rng.random(n), "y": y})
+    assert mp.ml_placebo(good, 200)["p"] < 0.01
+    assert mp.ml_placebo(noise, 200)["p"] > 0.01

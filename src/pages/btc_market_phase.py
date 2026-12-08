@@ -31,7 +31,7 @@ def _load(day: int, v: int = 1):
 @st.cache_data(ttl=12 * 3600, max_entries=2, show_spinner=False)
 def _eval(day: int, d: pd.DataFrame):
     pr = mp.walk_forward(d)
-    return mp.evaluate(d), pr, mp.ml_scores(d, pr), mp.ml_weights(d)
+    return mp.evaluate(d), pr, mp.ml_scores(d, pr), mp.ml_weights(d), mp.ml_placebo(pr)
 
 
 def page() -> None:
@@ -83,7 +83,7 @@ def page() -> None:
     st.caption("Hintergrund = Phase des Tages (Vorrang: Kapitulation > Akkumulation > Verteilung > Trend). "
                + " · ".join(f"{v[0]}" for v in mp.PHASES.values()))
 
-    ev, pr, sc, wts = _eval(day, full)
+    ev, pr, sc, wts, plc = _eval(day, full)
     st.markdown("##### 1 · Was passierte danach? (Regeln vorher festgelegt, ~3 Jahre)")
     if ev.empty:
         st.info("Zu wenig Daten für die Auswertung.")
@@ -111,6 +111,12 @@ def page() -> None:
         (st.success if good else st.warning)(
             f"**{sc['Urteil']}** · AUC 1. Hälfte {sc['AUC 1. Hälfte']:.2f} · 2. Hälfte {sc['AUC 2. Hälfte']:.2f} · "
             f"{sc['Tage']} Testtage")
+        if plc:
+            st.info(f"🧪 **Placebo-Test (nur Prüfung, ändert das Urteil nicht):** Vorhersagen {mp.N_SHIFT}× zeitlich "
+                    f"gegen die Ergebnisse verschoben. Zufall erreicht im Schnitt AUC {plc['Zufall Ø']:.2f}, in 95 % "
+                    f"der Fälle höchstens {plc['Zufall 95 %']:.2f}. Echt: {plc['AUC']:.2f} → **p = {plc['p']:.3f}** "
+                    + ("– hält (p < 0,01)." if plc["p"] < 0.01 else "– schwach (0,01–0,05)." if plc["p"] < 0.05
+                       else "– hält NICHT, 0,63 kann Zufall sein."))
         if not rp:
             p_now = mp.ml_latest(full)
             if p_now is not None:

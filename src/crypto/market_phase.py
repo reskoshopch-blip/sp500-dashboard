@@ -295,6 +295,21 @@ def ml_scores(d: pd.DataFrame, pr: pd.DataFrame) -> dict:
             "Urteil": "✅ ML schlägt die 200-T.-Regel" if ok else "❌ ML bringt nichts über die 200-T.-Regel hinaus"}
 
 
+def ml_placebo(pr: pd.DataFrame, n: int = N_SHIFT, seed: int = 0) -> dict:
+    """Nur zur Prüfung: Vorhersagen kreisförmig gegen die Ergebnisse verschoben (erhält Trends und Überlappung).
+    p = Anteil Verschiebungen mit AUC ≥ echter AUC. Ändert das Urteil nicht."""
+    from sklearn.metrics import roc_auc_score
+    s = pr.dropna(subset=["y"])
+    if len(s) < 200 or s["y"].nunique() < 2:
+        return {}
+    p, y = s["p"].to_numpy(), s["y"].to_numpy()
+    real = roc_auc_score(y, p)
+    rng = np.random.default_rng(seed)
+    sims = np.array([roc_auc_score(y, np.roll(p, k)) for k in rng.integers(60, len(p) - 60, size=n)])
+    return {"AUC": float(real), "p": float(((sims >= real).sum() + 1) / (n + 1)),
+            "Zufall 95 %": float(np.quantile(sims, 0.95)), "Zufall Ø": float(sims.mean())}
+
+
 def ml_latest(d: pd.DataFrame, h: int = MAIN_H) -> float | None:
     """Heutige Wahrscheinlichkeit: Modell auf allen abgeschlossenen Tagen trainiert (Ziel bekannt)."""
     from sklearn.impute import SimpleImputer
