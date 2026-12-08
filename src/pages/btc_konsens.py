@@ -1048,7 +1048,20 @@ def cvdrsi_view(m: ks.Model, ctx: dict) -> int | None:
         st.info(f"**⚪ Kein Signal** · {rtxt}")
     span = st.radio("Zeitraum", ["7 Tage", "30 Tage", "Alles"], index=1, horizontal=True, key="ks_span6")
     view = d if span == "Alles" else d[d.index >= d.index.max() - pd.Timedelta(days=int(span.split()[0]))]
-    plot(cvdrsi_chart(view, theme_mode(), future.head(48) if (replay and show_future) else None), key="ks_cvdrsi_chart")
+    has_hb = all(c in d for c in ("rsi_spot", "rsi_all", "acvd_retail"))
+    vw = st.radio("Ansicht", ["Kleine vs. Wale (zählt im Konsens)", "Wie dein Hyblock-Chart: Spot · Anchored 0–10k · Gesamt"],
+                  horizontal=True, key="ks_cvdrsi_view", index=0) if has_hb else "Kleine"
+    fut6 = future.head(48) if (replay and show_future) else None
+    if vw.startswith("Wie"):
+        plot(cvdrsi_hb_chart(view, theme_mode(), fut6), key="ks_cvdrsi_hb_chart")
+        st.caption(f"Letzte Werte (zum Vergleich mit Hyblock): Spot-RSI {last['rsi_spot']:.1f} · Gesamt-RSI "
+                   f"{last['rsi_all']:.1f} · Anchored 0–10k {last['acvd_retail'] / 1e6:+.1f} M · Stand "
+                   f"{d.index[-1].tz_convert('Europe/Zurich'):%d.%m. %H:%M}. Rot hinterlegt = Spot-RSI > 70 und "
+                   "Gesamt-RSI < 30 (dein Short-Setup). Nur Anzeige – die Konsens-Regel oben bleibt eingefroren.")
+    else:
+        plot(cvdrsi_chart(view, theme_mode(), fut6), key="ks_cvdrsi_chart")
+        st.caption("Diese Ansicht zeigt RSI der Kleinen (0–10k) gegen die Wale (100k–10M), nur Binance-Perp. Das ist "
+                   "NICHT dasselbe wie Hyblocks «Cumulative CVD RSI Spot / All» – dafür die zweite Ansicht wählen.")
     st.markdown("##### Test")
     st.caption(m.tested)
     rows = []
@@ -1531,6 +1544,37 @@ def cvdrsi_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None)
     fig.update_xaxes(rangeslider_visible=False)
     base_layout(fig, mode, "BTC 1h – rot = Kleine RSI < 30 & Wale RSI > 70 (Short)", height=820)
     fig.update_layout(legend=dict(orientation="h", y=-0.06), shapes=list(fig.layout.shapes) + shapes)
+    return fig
+
+
+def cvdrsi_hb_chart(d: pd.DataFrame, mode: str, future: pd.DataFrame | None = None) -> go.Figure:
+    """Wie Jonas' Hyblock-Layout: Cumulative CVD RSI Spot 14 · Anchored CVD Daily 0–10k · Cumulative CVD RSI All 14."""
+    fig = make_subplots(rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.025, row_heights=[0.4, 0.2, 0.2, 0.2])
+    fig.add_trace(go.Candlestick(x=d.index, open=d["open"], high=d["high"], low=d["low"], close=d["close"],
+                                 name="BTCUSDT", increasing_line_color=GREEN, decreasing_line_color=RED), row=1, col=1)
+    for r, col, nm in ((2, "rsi_spot", "Cumulative CVD RSI Spot 14"), (4, "rsi_all", "Cumulative CVD RSI All 14")):
+        fig.add_trace(go.Scatter(x=d.index, y=d[col], name=nm, line=dict(color="#8e6cf0", width=1.2)), row=r, col=1)
+        fig.add_hrect(y0=30, y1=70, fillcolor="#ef5350", opacity=0.08, line_width=0, row=r, col=1)
+        for y in (70, 50, 30):
+            fig.add_hline(y=y, line=dict(color="#8a8a8a", dash="dash", width=1), row=r, col=1)
+        fig.update_yaxes(title_text="Spot" if r == 2 else "Gesamt", range=[0, 100], row=r, col=1)
+    a = d["acvd_retail"]
+    fig.add_trace(go.Bar(x=d.index, y=a, name="Anchored CVD Daily 0–10k",
+                         marker_color=np.where(a >= 0, "#26c6a0", "#ef5350")), row=3, col=1)
+    fig.update_yaxes(title_text="0–10k", row=3, col=1)
+    sig = (d["rsi_spot"] > 70) & (d["rsi_all"] < 30)
+    shapes = [dict(type="rect", xref="x", yref="paper", x0=t - pd.Timedelta(minutes=30),
+                   x1=t + pd.Timedelta(minutes=30), y0=0, y1=1, fillcolor=RED, opacity=0.5, line_width=0,
+                   layer="below") for t in d.index[sig.fillna(False)]]
+    if future is not None and len(future):
+        fig.add_trace(go.Candlestick(x=future.index, open=future["open"], high=future["high"], low=future["low"],
+                                     close=future["close"], name="danach (Zukunft)", opacity=0.45,
+                                     increasing_line_color="#8a8a8a", decreasing_line_color="#5a5a5a"), row=1, col=1)
+        fig.add_vline(x=d.index[-1], line=dict(color="#fab219", width=2, dash="dash"))
+    fig.update_xaxes(rangeslider_visible=False)
+    base_layout(fig, mode, "BTC 1h – wie Hyblock: Spot-RSI · Anchored 0–10k · Gesamt-RSI (rot = Spot > 70 & Gesamt < 30)",
+                height=900)
+    fig.update_layout(bargap=0, legend=dict(orientation="h", y=-0.05), shapes=list(fig.layout.shapes) + shapes)
     return fig
 
 
