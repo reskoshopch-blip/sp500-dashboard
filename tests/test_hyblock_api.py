@@ -88,3 +88,14 @@ def test_rate_limit_retries(monkeypatch):
     monkeypatch.setattr(hb.time, "sleep", lambda s: None)
     h = hb.Hyblock("k", transport=httpx.MockTransport(handler))
     assert h.get("volumeDelta") == {"ok": 1} and calls["n"] == 3
+
+
+def test_rsi_sma_matches_hyblock_example():
+    import pandas as pd
+
+    from src.crypto import hyblock_api as hb
+    v = [-7.74, -6.06, -1.74, -17.13, 15.54, -11.94, -29.56, -13.14, -28.64, -6.73, 1.53, 19.13, -21.61, -13.76,
+         -21.89, -7.42, -11.39, -19.78, -13.95, -1.92, -7.84, 1.58, -3.55, 1.49, 2.45, -0.93, -1.07, 1.33, 5.26,
+         4.03, -4.96, 5.68, 1.04, -11.51, -13.70, -9.54, -9.53, 4.12]   # Binance-Spot-Delta (Mio.) bis 16:00 UTC
+    r = hb.rsi_sma(pd.Series([0.0] + v).cumsum())
+    assert abs(r.iloc[-1] - 31.85) < 0.5        # Hyblock-Chart zeigte 31.85

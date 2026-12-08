@@ -151,6 +151,15 @@ def pick_bucket(options: list[str], lo: float, hi: float) -> str | None:
     return best
 
 
+def rsi_sma(s: pd.Series, n: int = 14) -> pd.Series:
+    """RSI mit einfachem Durchschnitt (Cutler) – so rechnet Hyblocks «Cumulative CVD RSI» (am 08.12.2026 gegen
+    Hyblock geprüft: Spot 31,8 vs. Hyblock 31,85; Wilder-RSI gab 19)."""
+    d = s.diff()
+    up = d.clip(lower=0).rolling(n, min_periods=n).mean()
+    dn = (-d.clip(upper=0)).rolling(n, min_periods=n).mean()
+    return 100 - 100 / (1 + up / dn.replace(0, np.nan))
+
+
 def rsi(s: pd.Series, n: int = 14) -> pd.Series:
     d = s.diff()
     up = d.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
