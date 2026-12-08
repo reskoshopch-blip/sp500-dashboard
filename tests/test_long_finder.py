@@ -67,3 +67,15 @@ def test_htf():
     assert (d["htf_long"] == (df["ba_ratio"] > 0.6)).all()
     t = lf.htf_stats(d)
     assert len(t) == 4 and set(t["Richtung"]) == {"Long", "Short"}
+
+
+def test_fetch_htf_series_index(monkeypatch):
+    import src.crypto.btc_signal as bs
+    from src.crypto import konsens as ks
+    ix = pd.date_range("2025-01-01", periods=40, freq="D", tz="UTC")
+    monkeypatch.setattr(bs, "fetch_klines", lambda *a, **k: pd.DataFrame(
+        {"ts": ix, "open": 1.0, "high": 1.0, "low": 1.0, "close": np.arange(40.0) + 1}))
+    monkeypatch.setattr(ks, "orderbook_inputs", lambda *a, **k: pd.DataFrame(
+        {"ba_ratio": np.linspace(-1, 1, 40)}, index=ix + pd.Timedelta(hours=3)))
+    d = lf.fetch_htf(40)
+    assert d["ba_ratio"].notna().sum() == 40

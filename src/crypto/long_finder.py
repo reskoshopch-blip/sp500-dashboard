@@ -226,9 +226,9 @@ def fetch_htf(days: int = 730, key: str | None = None) -> pd.DataFrame:
     from src.crypto.btc_signal import fetch_klines
     kl = fetch_klines("BTCUSDT", days, None, None, "1d")
     px = pd.DataFrame({c: kl[c].to_numpy(float) for c in ("open", "high", "low", "close")},
-                      index=pd.to_datetime(kl["ts"], utc=True).floor("D"))
+                      index=pd.DatetimeIndex(pd.to_datetime(kl["ts"], utc=True)).floor("D"))
     ob = ks.orderbook_inputs("1d", days, key, None, "0,10", False)
-    ob.index = pd.to_datetime(ob.index, utc=True).floor("D")
+    ob.index = pd.DatetimeIndex(pd.to_datetime(ob.index, utc=True)).floor("D")
     px = px[~px.index.duplicated(keep="last")]
     return px.join(ob[~ob.index.duplicated(keep="last")][["ba_ratio"]], how="left")
 
