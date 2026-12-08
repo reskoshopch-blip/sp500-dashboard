@@ -95,6 +95,9 @@ def page() -> None:
         z = lambda s_: pd.to_datetime(s_, utc=True).dt.tz_convert("Europe/Zurich").dt.strftime("%d.%m.%y %H:%M")  # noqa: E731
         st.dataframe(tr.assign(**{c_: z(tr[c_]) for c_ in ("Signal", "Einstieg", "Ausstieg")}).iloc[::-1],
                      hide_index=True, width="stretch", key="as_trades", column_config={"brutto": PCT, "netto": PCT})
+    from src.crypto import forward as fw
+    trs = {name: az.trades(full, k, 16, True) for k, name in az.FWD_MODELS.items()}
+    _forward([fw.summary(m, t) for m, t in trs.items()], trs, fw.rule_hash(az.build, az.HOLDS), az.FWD_HASH, "as")
     with st.expander("Regeln (fest, vorher definiert)"):
         for kk, name in az.SETUPS.items():
             st.markdown(f"**{name}** – {az.RULES[kk]}")
@@ -102,6 +105,28 @@ def page() -> None:
         st.caption("Vortest (Hyblock, 15m, 2 Jahre): A 4 h danach 56 % höher (Basis 50 %), Median +0,13 %; "
                    "B 1–4 h 54–57 % höher, danach kein Vorteil mehr.")
     st.caption("Ich bin kein Finanzberater – statistische Auswertung, keine Empfehlung.")
+
+
+def _forward(rows: list, trs: dict, cur_hash: str, frozen: str, key: str) -> None:
+    from src.crypto import forward as fw
+    st.markdown("##### 🔒 Forward-Test (läuft automatisch)")
+    frz = fw.FREEZE.tz_convert("Europe/Zurich").strftime("%d.%m.%Y %H:%M")
+    if cur_hash == frozen:
+        st.caption(f"Regeln eingefroren seit {frz} (Fingerabdruck {frozen}). Jedes Signal danach ist echter "
+                   "Out-of-Sample-Test – wird bei jedem Laden automatisch aus den Hyblock-Daten nachgerechnet.")
+    else:
+        st.error(f"Regel-Code geändert (Fingerabdruck {cur_hash} ≠ {frozen}) – Forward-Test nicht mehr sauber.")
+    tab = pd.DataFrame(rows)
+    st.dataframe(tab, hide_index=True, width="stretch", key=f"{key}_fwd",
+                 column_config={c: PCT for c in ("Backtest Treffer", "Backtest Ø netto", "Forward Treffer",
+                                                 "Forward Ø netto", "Forward Summe")})
+    new = pd.concat([fw.last_signals(t).assign(Modell=m) for m, t in trs.items()]) if trs else pd.DataFrame()
+    if len(new):
+        z = lambda s_: pd.to_datetime(s_, utc=True).dt.tz_convert("Europe/Zurich").dt.strftime("%d.%m.%y %H:%M")  # noqa: E731
+        st.dataframe(new.assign(**{c: z(new[c]) for c in ("Signal", "Einstieg", "Ausstieg")}), hide_index=True,
+                     width="stretch", key=f"{key}_fwd_tr", column_config={"brutto": PCT, "netto": PCT})
+    st.caption("Ab ca. 10 Forward-Trades pro Modell lässt sich sagen, ob es hält. Statistik ersetzt keine eigene "
+               "technische Analyse – das Modell liefert die Zone, dein Chart den Einstieg.")
 
 
 def _shift(delta: pd.Timedelta) -> None:

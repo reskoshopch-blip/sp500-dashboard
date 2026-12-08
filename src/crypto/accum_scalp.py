@@ -100,3 +100,8 @@ def status(d: pd.DataFrame, ruhig: bool = True) -> dict:
     last, suf = d.iloc[-4:], ("_r" if ruhig else "")
     return {"t": d.index[-1], "row": d.iloc[-1], "ruhig": bool(d["ruhig"].iloc[-1]),
             "active": {k: bool(last[f"sig_{k}{suf}"].any()) for k in SETUPS}}
+
+
+# Forward-Test (eingefroren 08.12.2026, siehe src/crypto/forward.py)
+FWD_MODELS = {"bids": "🧱 Bids fangen den Fall · ruhig · 4 Std.", "wale": "🐋 Wale kaufen den Dip · ruhig · 4 Std."}
+FWD_HASH = "0654d9e4d499"   # Fingerabdruck von build() + HOLDS beim Einfrieren

@@ -262,3 +262,7 @@ def htf_stats(d: pd.DataFrame) -> pd.DataFrame:
                          ("✅ besser als Zufall" if np.isfinite(p) and p < 0.05 and r.get("Ø netto", 0) > 0
                           else "❌ kein Vorteil")})
     return pd.DataFrame(rows)
+
+
+# Forward-Test der 4h-Kombi (eingefroren 08.12.2026, siehe src/crypto/forward.py)
+FWD_HASH = "77e74fd9d3ff"   # Fingerabdruck von build() + SIGNALS + COMBO beim Einfrieren
