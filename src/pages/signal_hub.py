@@ -51,9 +51,10 @@ def _cached(days: int, bucket: int, v: int = 1):
 
 def page() -> None:
     st.title("Signal-Zentrale")
-    st.caption(f"Zählt jede Stunde, wie viele von {len(sh.VOTES)} Modellen bullish sind. Ab {sh.ALARM_MIN} kommt eine "
-               "Telegram-Nachricht (stündlich über GitHub Actions, gleiche Rechnung wie hier). Regel vorher "
-               "festgelegt, jede Stimme 1 Punkt, nichts angepasst. Das Modell sagt «Zone», deine TA den Einstieg.")
+    st.caption(f"Zählt jede Stunde, wie viele Modelle bullish bzw. bärisch sind. Telegram-Nachricht (stündlich über "
+               f"GitHub Actions, gleiche Rechnung wie hier) bei ≥ {sh.ALARM_MIN}/{len(sh.VOTES)} bullish, "
+               f"≥ {sh.BEAR_MIN}/{len(sh.BEAR)} bärisch und sofort bei Top-Signalen (📲 = Modell mit ✅-Backtest). "
+               "Regeln vorher festgelegt, nichts angepasst. Das Modell sagt «Zone», deine TA den Einstieg.")
     days = st.radio("Testzeitraum", [180, 365], index=0, horizontal=True, key="sh_days",
                     format_func=lambda x: {180: "6 Monate", 365: "1 Jahr"}[x])
     live = st.toggle("Live neu rechnen (langsam, 2–4 Min.)", value=False, key="sh_live",
@@ -93,24 +94,31 @@ def _body(d: pd.DataFrame, info: dict) -> None:
     s = sh.latest(d)
     c = st.columns(3)
     c[0].metric("Bullish", f"{s['bull']} / {len(sh.VOTES)}")
-    c[1].metric("Bearish (Info)", f"{s['bear']} / {len(sh.BEAR)}")
+    c[1].metric("Bärisch", f"{s['bear']} / {len(sh.BEAR)}")
     c[2].metric("Stand", f"{(s['t'] + pd.Timedelta(hours=1)).tz_convert('Europe/Zurich'):%d.%m. %H:%M}")
     if s["bull"] >= sh.ALARM_MIN:
         st.success(f"**🟢 Alarm aktiv – {s['bull']} Modelle bullish:** " + " · ".join(s["on"]))
     else:
         st.info("Kein Alarm. Bullish gerade: " + (" · ".join(s["on"]) if s["on"] else "keins"))
-    if s["bear_on"]:
-        st.caption("Dagegen: " + " · ".join(s["bear_on"]))
+    if s["bear"] >= sh.BEAR_MIN:
+        st.error(f"**🔴 Bärisch-Alarm – {s['bear']} Modelle bärisch:** " + " · ".join(s["bear_on"]))
+    elif s["bear_on"]:
+        st.caption("Bärisch gerade: " + " · ".join(s["bear_on"]))
+    if s["top"]:
+        st.success("📲 **Top-Signal aktiv:** " + " · ".join(sh.TOP[c][1] for c in s["top"]))
 
     span = st.radio("Chart", ["14 Tage", "30 Tage", "90 Tage", "Alles"], index=1, horizontal=True, key="sh_span")
     n = {"14 Tage": 14, "30 Tage": 30, "90 Tage": 90, "Alles": 10_000}[span] * 24
     plot(chart(d.iloc[-n:], theme_mode()), key="sh_chart")
 
-    st.markdown("##### Jetzt: welches Modell sagt was?")
+    st.markdown("##### Jedes Modell einzeln (3 Tage halten, mit Kosten)")
     st.dataframe(sh.vote_stats(d), hide_index=True, width="stretch", key="sh_votes",
-                 column_config={"Treffer (3 T.)": PCT, "Ø netto (3 T.)": PCT, "Anteil Zeit aktiv": PCT})
+                 column_config={"Treffer (3 T.)": PCT, "Ø netto (3 T.)": PCT, "Ø Zufall": PCT, "Anteil Zeit aktiv": PCT,
+                                "p vs. Zufall": st.column_config.NumberColumn(format="%.3f")})
+    st.caption("📲 = schickt sofort ein Top-Signal (eigener Backtest ✅). Ein Short-Modell kommt erst dazu, wenn es "
+               "hier und auf seiner eigenen Seite klar besser als Zufall ist – nicht nach Gefühl.")
 
-    st.markdown("##### Test: was passierte nach dem Alarm? (Long, mit Kosten)")
+    st.markdown("##### Test: was passierte nach dem Alarm? (mit Kosten)")
     tab = sh.stats(d)
     if not tab.empty:
         st.dataframe(tab, hide_index=True, width="stretch", key="sh_stats",
@@ -118,11 +126,13 @@ def _body(d: pd.DataFrame, info: dict) -> None:
                                                      "Max. Drawdown")}
                      | {"p vs. Zufall": st.column_config.NumberColumn(format="%.3f"),
                         "Profit Factor": st.column_config.NumberColumn(format="%.2f")})
-        st.caption(f"Festgelegt ist nur «≥ {sh.ALARM_MIN}» – die anderen Zeilen sind Info, nicht zum Aussuchen. "
+        st.caption(f"Festgelegt ist nur die Zeile «(Alarm)» – die anderen sind Info, nicht zum Aussuchen. "
                    "Einstieg Eröffnung der nächsten Stunde, neue Episode frühestens 24 Std. nach der letzten. "
                    "Kosten 0,05 % Gebühr + 0,02 % Slippage je Seite. Die Modelle überlappen (z. B. Konsens und "
                    "Kapitulation) – 3 Stimmen sind darum nicht 3 unabhängige Beweise.")
-    tr = sh.trades(d)
+    side = st.radio("Einzeltrades", ["Long", "Short"], horizontal=True, key="sh_side",
+                    format_func=lambda x: "Bullish-Alarm (Long)" if x == "Long" else "Bärisch-Alarm (Short)")
+    tr = sh.trades(d, 72, sh.ALARM_MIN if side == "Long" else sh.BEAR_MIN, side)
     if len(tr):
         z = lambda s_: pd.to_datetime(s_, utc=True).dt.tz_convert("Europe/Zurich").dt.strftime("%d.%m.%y %H:%M")  # noqa: E731
         st.dataframe(tr.assign(**{c_: z(tr[c_]) for c_ in ("Signal", "Einstieg", "Ausstieg")}).iloc[::-1],
@@ -141,8 +151,9 @@ def _body(d: pd.DataFrame, info: dict) -> None:
             "Kommt die Nachricht an, läuft der Alarm ab jetzt jede Stunde.\n\n"
             "Token und Schlüssel nie in den Chat oder in den Code kopieren – nur in die GitHub-Secrets.")
     with st.expander("Regeln (fest, vorher definiert)"):
-        for name in sh.VOTES.values():
-            st.markdown(f"- {name}")
+        st.markdown("**Bullish (je 1 Punkt):** " + " · ".join(sh.VOTES.values()))
+        st.markdown("**Bärisch (je 1 Punkt):** " + " · ".join(sh.BEAR.values()))
+        st.markdown("**Top-Signale:** " + " · ".join(f"{v[1]} ({v[2]})" for v in sh.TOP.values()))
         st.caption("Konsens 1h hier ohne das Tagesmodell «Boden & Top» (dessen Daten kommen vom PC und fehlen im "
                    "stündlichen Cloud-Lauf) – so rechnen Seite und Telegram-Alarm exakt gleich.")
     st.caption("Ich bin kein Finanzberater – statistische Auswertung, keine Empfehlung.")
@@ -162,6 +173,14 @@ def chart(d: pd.DataFrame, mode: str) -> go.Figure:
     for _, g in d[m].groupby(grp[m]):
         shapes.append(dict(type="rect", xref="x", yref="paper", x0=g.index[0], x1=g.index[-1] + pd.Timedelta(hours=1),
                            y0=0.32, y1=1, fillcolor="#1baf7a", opacity=0.18, line_width=0, layer="below"))
-    base_layout(fig, mode, f"BTC 1h – grün = Alarm (≥ {sh.ALARM_MIN} Modelle bullish)", height=620)
+    if "alarm_bear" in d:
+        m = d["alarm_bear"]
+        grp = (m != m.shift()).cumsum()
+        for _, g in d[m].groupby(grp[m]):
+            shapes.append(dict(type="rect", xref="x", yref="paper", x0=g.index[0],
+                               x1=g.index[-1] + pd.Timedelta(hours=1), y0=0.32, y1=1, fillcolor="#e34948",
+                               opacity=0.18, line_width=0, layer="below"))
+    base_layout(fig, mode, f"BTC 1h – grün = Bullish-Alarm (≥ {sh.ALARM_MIN}), rot = Bärisch-Alarm "
+                           f"(≥ {sh.BEAR_MIN})", height=620)
     fig.update_layout(xaxis_rangeslider_visible=False, bargap=0, barmode="relative", shapes=shapes)
     return fig

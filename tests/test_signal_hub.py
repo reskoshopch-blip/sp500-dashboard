@@ -19,7 +19,8 @@ def _hub(n=24 * 200, seed=3):
                      index=idx)
     for k in sh.VOTES:
         d[f"v_{k}"] = rng.random(n) < 0.15
-    d["b_k1h_s"] = rng.random(n) < 0.1
+    for k in sh.BEAR:
+        d[f"b_{k}"] = rng.random(n) < 0.12
     return sh.score(d)
 
 
@@ -41,10 +42,13 @@ def test_score_stats():
     assert (d["bull"] == d[[f"v_{k}" for k in sh.VOTES]].sum(axis=1)).all()
     assert (d["alarm"] == (d["bull"] >= sh.ALARM_MIN)).all()
     t = sh.stats(d)
-    assert len(t) == 3 * len(sh.HOLDS) and t["Regel"].str.contains("Alarm").sum() == len(sh.HOLDS)
-    assert len(sh.vote_stats(d)) == len(sh.VOTES)
-    m = sh.message(sh.latest(d))
-    assert "von 7 Modellen" in m
+    assert len(t) == 6 * len(sh.HOLDS) and t["Regel"].str.contains("Alarm").sum() == 2 * len(sh.HOLDS)
+    assert set(t["Richtung"]) == {"Long", "Short"}
+    assert len(sh.vote_stats(d)) == len(sh.VOTES) + len(sh.BEAR)
+    s = sh.latest(d)
+    assert "von 7 Modellen" in sh.message(s) and "von 5 Modellen" in sh.message_bear(s)
+    assert "Top-Signal" in sh.message_top(s, "v_lf")
+    assert (d["alarm_bear"] == (d["bear"] >= sh.BEAR_MIN)).all()
 
 
 def test_decide():
@@ -101,3 +105,24 @@ def test_collect_wiring(monkeypatch):
     assert d.index.equals(px1.index)
     assert {f"v_{k}" for k in sh.VOTES} <= set(d.columns) and d["bull"].max() >= 2
     assert d["v_k1h"].any() and d["v_k4h"].any() and d["v_phase"].dtype == bool
+    assert "b_flush_s" in d and d["bear"].max() >= 1
+
+
+def test_main_messages(monkeypatch, tmp_path, capsys):
+    """Ganzer Lauf: Bullish-, Bärisch- und Top-Nachricht genau einmal, beim zweiten Lauf nichts doppelt."""
+    d = _hub()
+    for c in ("v_k1h", "v_lf", "v_bids", "v_phase", "b_k1h_s", "b_k4h_s", "b_pos_s"):
+        d.iloc[-1, d.columns.get_loc(c)] = True
+    d = sh.score(d)
+    monkeypatch.setattr(sh, "collect", lambda days=120, key=None, bt=None: (d, {}))
+    monkeypatch.setattr(sa, "STATE", tmp_path / "s.json")
+    sent = []
+    monkeypatch.setattr(sa, "send", sent.append)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["x"])
+    sa.main()
+    assert any(m.startswith("🟢 BULLISH") for m in sent) and any(m.startswith("🔴 BÄRISCH") for m in sent)
+    assert sum("Top-Signal" in m for m in sent) == 2
+    n = len(sent)
+    sa.main()
+    assert len(sent) == n

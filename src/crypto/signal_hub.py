@@ -11,6 +11,12 @@ Regel VOR dem Test festgelegt (Jonas, 08.12.2026: «immer wenn viele Modelle bul
     phase Marktphase (Vortag) = Kapitulation oder bullische Akkumulation
   ALARM: mindestens 3 der 7 Stimmen bullish. Neue Episode frühestens 24 h nach der letzten.
   Test: Long ab der nächsten Stunde, 24 h bzw. 3 Tage halten, mit Kosten, gegen Zufall, beide Hälften.
+Ergänzt 08.12.2026 (Jonas: «die besten Sachen sollen bullish oder bärisch Nachricht schicken»), ebenfalls vorher fixiert:
+  BÄRISCH-ALARM: mindestens 3 der 5 bärischen Stimmen (Konsens 1h rot, Konsens 4h rot, Kurs ↑ · Wale verkaufen,
+    Kurs ↓ · Wale steigen aus, Marktphase Verteilung/Abwärtstrend). Test: Short 24 h / 3 Tage.
+  TOP-SIGNALE: sofortige Nachricht, sobald ein Modell neu anschlägt, das im eigenen Backtest ✅ bestanden hat
+    (Long-Finder 4h-Kombi: p 0,001, beide Hälften +; Bids fangen den Fall ruhig 4 h: p 0,006, beide Hälften +).
+    Short-Modelle kommen erst dazu, wenn sie im Test auf dieser Seite ✅ zeigen.
 Ohne Blick in die Zukunft: eine 4h-Kerze zählt erst ab ihrem Schluss, ein Tageswert erst ab dem Folgetag.
 """
 from __future__ import annotations
@@ -30,7 +36,11 @@ VOTES = {
     "phase": "Marktphase Kapitulation/Akkumulation",
 }
 BEAR = {"k1h_s": "Konsens 1h rot", "k4h_s": "Konsens 4h rot", "pos_s": "Kurs ↑ · Wale verkaufen",
-        "phase_s": "Marktphase Verteilung/Abwärtstrend"}
+        "flush_s": "Kurs ↓ · Wale steigen aus", "phase_s": "Marktphase Verteilung/Abwärtstrend"}
+BEAR_MIN = 3
+TOP = {"v_lf": ("🟢 LONG", "Long-Finder 4h-Kombi", "✅ Backtest: 67 % Treffer, Ø +2,0 % in 3 Tagen nach Kosten"),
+       "v_bids": ("🟢 LONG-SCALP", "Bids fangen den Fall (ruhig)", "✅ Backtest: 52 % Treffer, Ø +0,04 % in 4 Std. "
+                  "nach Kosten – dünn, nur mit Limit-Order")}
 ALARM_MIN = 3
 GAP = 24
 HOLDS = (24, 72)
@@ -102,8 +112,9 @@ def collect(days: int = 365, key: str | None = None, bt: pd.DataFrame | None = N
         out["v_wale"] = _hourly(a["sig_wale_r"], grid, Q, 4)
         out["v_acc"] = _hourly(p["sig_long_acc"], grid, Q, 24)
         out["b_pos_s"] = _hourly(p["sig_short_pos"], grid, Q, 24)
+        out["b_flush_s"] = _hourly(p["sig_flush"], grid, Q, 24)
     else:
-        for c in ("v_bids", "v_wale", "v_acc", "b_pos_s"):
+        for c in ("v_bids", "v_wale", "v_acc", "b_pos_s", "b_flush_s"):
             out[c] = False
 
     def _phase():
@@ -129,6 +140,7 @@ def score(d: pd.DataFrame) -> pd.DataFrame:
     d["bull"] = d[[f"v_{k}" for k in VOTES]].sum(axis=1).astype(int)
     d["bear"] = d[[f"b_{k}" for k in BEAR]].sum(axis=1).astype(int)
     d["alarm"] = d["bull"] >= ALARM_MIN
+    d["alarm_bear"] = d["bear"] >= BEAR_MIN
     return d
 
 
@@ -139,21 +151,23 @@ def stats(d: pd.DataFrame) -> pd.DataFrame:
     days = (px.index[-1] - px.index[0]) / pd.Timedelta(days=1)
     mid = px.index[0] + (px.index[-1] - px.index[0]) / 2
     rows = []
-    for lvl in (2, ALARM_MIN, 4):
-        sig = (d["bull"] >= lvl).reindex(px.index).fillna(False)
+    cases = [("Long", "bull", lvl, len(VOTES), ALARM_MIN) for lvl in (2, ALARM_MIN, 4)] + \
+            [("Short", "bear", lvl, len(BEAR), BEAR_MIN) for lvl in (2, BEAR_MIN, 4)]
+    for side, col, lvl, tot, amin in cases:
+        sig = (d[col] >= lvl).reindex(px.index).fillna(False)
         for hold in HOLDS:
-            tr = au.trades(sig, px, "Long", hold, gap=GAP)
+            tr = au.trades(sig, px, side, hold, gap=GAP)
             r = au.metrics(tr, days)
             n, avg = r["Trades"], r.get("Ø netto", np.nan)
-            p, z = au.random_p(px, "Long", hold, n, avg)
+            p, z = au.random_p(px, side, hold, n, avg)
             h1 = tr.loc[tr["Signal"] < mid, "netto"] if n else pd.Series(dtype=float)
             h2 = tr.loc[tr["Signal"] >= mid, "netto"] if n else pd.Series(dtype=float)
             both = len(h1) >= 3 and len(h2) >= 3 and h1.mean() > 0 and h2.mean() > 0
             verdict = ("– zu wenig Fälle" if n < 10 else
                        "✅ funktioniert" if both and np.isfinite(p) and p < 0.05 and avg > 0 else
                        "🟡 positiv, nicht signifikant" if avg > 0 else "❌ kein Vorteil")
-            rows.append({"Regel": f"≥ {lvl} von {len(VOTES)} bullish" + (" (Alarm)" if lvl == ALARM_MIN else
-                                                                       " (nur Info)"),
+            rows.append({"Regel": f"≥ {lvl} von {tot} {'bullish' if side == 'Long' else 'bärisch'}" +
+                         (" (Alarm)" if lvl == amin else " (nur Info)"), "Richtung": side,
                          "Halten": "1 Tag" if hold == 24 else "3 Tage", "Trades": n,
                          "Treffer": r.get("Trefferquote"), "Ø netto": avg, "Ø Zufall": z, "p vs. Zufall": p,
                          "1. Hälfte Ø": h1.mean() if len(h1) else np.nan,
@@ -168,33 +182,59 @@ def vote_stats(d: pd.DataFrame, hold: int = 72) -> pd.DataFrame:
     px = d[["open", "high", "low", "close"]].dropna()
     days = (px.index[-1] - px.index[0]) / pd.Timedelta(days=1)
     rows = []
-    for k, name in VOTES.items():
-        tr = au.trades(d[f"v_{k}"].reindex(px.index).fillna(False), px, "Long", hold, gap=GAP)
+    items = [(f"v_{k}", n, "Long") for k, n in VOTES.items()] + [(f"b_{k}", n, "Short") for k, n in BEAR.items()]
+    for c, name, side in items:
+        tr = au.trades(d[c].reindex(px.index).fillna(False), px, side, hold, gap=GAP)
         r = au.metrics(tr, days)
-        rows.append({"Modell": name, "Episoden": r["Trades"], "Treffer (3 T.)": r.get("Trefferquote"),
-                     "Ø netto (3 T.)": r.get("Ø netto", np.nan), "jetzt": "🟢" if bool(d[f"v_{k}"].iloc[-1]) else "–",
-                     "Anteil Zeit aktiv": float(d[f"v_{k}"].mean())})
+        n, avg = r["Trades"], r.get("Ø netto", np.nan)
+        p, z = au.random_p(px, side, hold, n, avg) if n else (np.nan, np.nan)
+        rows.append({"Modell": name, "Richtung": side, "Episoden": n, "Treffer (3 T.)": r.get("Trefferquote"),
+                     "Ø netto (3 T.)": avg, "Ø Zufall": z, "p vs. Zufall": p,
+                     "Top-Signal": "📲" if c in TOP else "",
+                     "jetzt": ("🟢" if side == "Long" else "🔴") if bool(d[c].iloc[-1]) else "–",
+                     "Anteil Zeit aktiv": float(d[c].mean())})
     return pd.DataFrame(rows)
 
 
-def trades(d: pd.DataFrame, hold: int = 72, lvl: int = ALARM_MIN) -> pd.DataFrame:
+def trades(d: pd.DataFrame, hold: int = 72, lvl: int = ALARM_MIN, side: str = "Long") -> pd.DataFrame:
     px = d[["open", "high", "low", "close"]].dropna()
-    return au.trades((d["bull"] >= lvl).reindex(px.index).fillna(False), px, "Long", hold, gap=GAP)
+    col = "bull" if side == "Long" else "bear"
+    return au.trades((d[col] >= lvl).reindex(px.index).fillna(False), px, side, hold, gap=GAP)
 
 
 def latest(d: pd.DataFrame) -> dict:
     last = d.iloc[-1]
     return {"t": d.index[-1], "close": float(last["close"]), "bull": int(last["bull"]), "bear": int(last["bear"]),
             "on": [VOTES[k] for k in VOTES if bool(last[f"v_{k}"])],
-            "bear_on": [BEAR[k] for k in BEAR if bool(last[f"b_{k}"])]}
+            "bear_on": [BEAR[k] for k in BEAR if bool(last[f"b_{k}"])],
+            "top": [c for c in TOP if bool(last[c])]}
+
+
+def _head(s: dict) -> str:
+    t = s["t"].tz_convert("Europe/Zurich") + pd.Timedelta(hours=1)
+    return f"Kurs {s['close']:,.0f} $ · Stand {t:%d.%m. %H:%M} (Zürich)".replace(",", "'")
+
+
+FOOT = "→ Chart prüfen (deine TA entscheidet). Kein Finanzrat."
 
 
 def message(s: dict) -> str:
-    t = s["t"].tz_convert("Europe/Zurich") + pd.Timedelta(hours=1)
-    lines = [f"🟢 BTC: {s['bull']} von {len(VOTES)} Modellen bullish",
-             f"Kurs {s['close']:,.0f} $ · Stand {t:%d.%m. %H:%M} (Zürich)".replace(",", "'"), ""]
+    lines = [f"🟢 BULLISH: {s['bull']} von {len(VOTES)} Modellen", _head(s), ""]
     lines += [f"✅ {x}" for x in s["on"]]
     if s["bear_on"]:
         lines += ["", "Dagegen:"] + [f"🔴 {x}" for x in s["bear_on"]]
-    lines += ["", "→ Chart prüfen (deine TA entscheidet). Kein Finanzrat."]
-    return "\n".join(lines)
+    return "\n".join(lines + ["", FOOT])
+
+
+def message_bear(s: dict) -> str:
+    lines = [f"🔴 BÄRISCH: {s['bear']} von {len(BEAR)} Modellen", _head(s), ""]
+    lines += [f"🔻 {x}" for x in s["bear_on"]]
+    if s["on"]:
+        lines += ["", "Dagegen:"] + [f"🟢 {x}" for x in s["on"]]
+    return "\n".join(lines + ["", "→ keine neuen Longs / Short-Setups prüfen. Kein Finanzrat."])
+
+
+def message_top(s: dict, col: str) -> str:
+    tag, name, proof = TOP[col]
+    return "\n".join([f"{tag} · Top-Signal: {name}", _head(s), proof,
+                      f"Gesamt: {s['bull']}/{len(VOTES)} bullish · {s['bear']}/{len(BEAR)} bärisch", "", FOOT])

@@ -46,8 +46,9 @@ def save(s: dict) -> None:
     STATE.write_text(json.dumps(s))
 
 
-def decide(cur: dict, prev: dict, alarm_min: int) -> tuple[bool, dict]:
+def decide(cur: dict, prev: dict, alarm_min: int, key: str = "bull") -> tuple[bool, dict]:
     """Nachricht bei neuer Episode (Schwelle neu erreicht) oder wenn innerhalb der Episode weitere Modelle dazukommen."""
+    cur = {**cur, "bull": cur[key]}
     on = cur["bull"] >= alarm_min
     was = bool(prev.get("active"))
     fire = on and (not was or cur["bull"] > int(prev.get("max_bull", 0)))
@@ -59,7 +60,8 @@ def decide(cur: dict, prev: dict, alarm_min: int) -> tuple[bool, dict]:
 def main() -> None:
     args = set(sys.argv[1:])
     if "--test" in args:
-        send("✅ Signal-Alarm verbunden. Du bekommst hier eine Nachricht, wenn ≥ 3 von 7 BTC-Modellen bullish sind.")
+        send("✅ Signal-Alarm verbunden. Nachrichten bei: ≥ 3 von 7 Modellen bullish, ≥ 3 von 5 bärisch, "
+             "und sofort bei Top-Signalen (Long-Finder-Kombi, Bids fangen den Fall).")
         print("Testnachricht gesendet.")
         return
     from src.crypto import signal_hub as sh
@@ -78,14 +80,25 @@ def main() -> None:
     print(json.dumps({k: str(v) for k, v in cur.items()}, ensure_ascii=False))
     if info:
         print("Hinweise:", json.dumps(info, ensure_ascii=False)[:1500])
-    fire, new = decide(cur, load(), sh.ALARM_MIN)
+    st = load()
+    st_bull = st.get("bull", st if "active" in st else {})     # alter Zustand (nur bullish) bleibt gültig
+    msgs = []
+    fire, nb = decide(cur, st_bull, sh.ALARM_MIN, "bull")
     if fire:
-        txt = sh.message(cur)
-        print(txt)
+        msgs.append(sh.message(cur))
+    fire, nr = decide(cur, st.get("bear", {}), sh.BEAR_MIN, "bear")
+    if fire:
+        msgs.append(sh.message_bear(cur))
+    prev_top = set(st.get("top", []))
+    for c in cur["top"]:
+        if c not in prev_top:                                  # Modell neu angeschlagen
+            msgs.append(sh.message_top(cur, c))
+    for txt in msgs:
+        print(txt, "\n---")
         if "--dry" not in args:
             send(txt)
     if "--dry" not in args:
-        save(new)
+        save({"bull": nb, "bear": nr, "top": cur["top"]})
 
 
 if __name__ == "__main__":
