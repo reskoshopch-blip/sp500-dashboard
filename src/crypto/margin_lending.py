@@ -69,10 +69,21 @@ def fetch(days: int = 1090, key: str | None = None) -> tuple[pd.Series, pd.Serie
         raise ValueError(f"Margin Lending Ratio nicht gefunden. Erlaubte Börsen laut Hyblock: "
                          f"{info.get('erlaubte_boersen')} · andere Fehler: {info.get('andere_fehler')} · "
                          f"alle Versuche: {info.get('versuche')}")
-    mlr.index = pd.to_datetime(mlr.index, utc=True).tz_localize(None).normalize()
+    mlr.index = _days(mlr.index)
     kl = fetch_klines("BTCUSDT", days, None, None, "1d")
-    close = pd.Series(kl["close"].to_numpy(float), index=pd.to_datetime(kl["ts"], utc=True).tz_localize(None).normalize())
+    close = pd.Series(kl["close"].to_numpy(float), index=_days(kl["ts"]))
     return mlr.groupby(level=0).last().sort_index(), close.groupby(level=0).last().sort_index(), info
+
+
+def _days(x) -> pd.DatetimeIndex:
+    """Beliebige Zeitangaben (Index, Spalte, ms/s-Zahlen) → Tagesdatum ohne Zeitzone."""
+    v = pd.Series(x) if not isinstance(x, pd.Series) else x
+    if pd.api.types.is_numeric_dtype(v):
+        unit = "ms" if v.dropna().abs().max() > 1e11 else "s"
+        dt = pd.to_datetime(v, unit=unit, utc=True)
+    else:
+        dt = pd.to_datetime(v, utc=True)
+    return pd.DatetimeIndex(dt.dt.tz_localize(None).dt.normalize())
 
 
 def build(mlr: pd.Series, close: pd.Series) -> pd.DataFrame:

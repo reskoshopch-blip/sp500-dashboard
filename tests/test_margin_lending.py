@@ -27,3 +27,12 @@ def test_stats_and_status():
     assert list(t["Zone"])[-1] == "Alle Tage (Basis)" and len(t) == 3
     s = ml.status(d)
     assert s["zone"] in ml.ZONES and 0 <= s["pct"] <= 100
+
+
+def test_days_handles_series_index_and_ms():
+    idx = pd.DatetimeIndex(["2026-01-01 05:00", "2026-01-02 07:00"], tz="UTC")
+    assert list(ml._days(idx)) == list(pd.DatetimeIndex(["2026-01-01", "2026-01-02"]))
+    ser = pd.Series(pd.to_datetime(["2026-01-01 05:00"], utc=True))
+    assert ml._days(ser)[0] == pd.Timestamp("2026-01-01")
+    ms = pd.Series([1767225600000])                        # 2026-01-01 00:00 UTC in ms
+    assert ml._days(ms)[0] == pd.Timestamp("2026-01-01")
