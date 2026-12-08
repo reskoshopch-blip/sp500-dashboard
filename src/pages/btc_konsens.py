@@ -408,6 +408,9 @@ def _attention_daily(ctx: dict) -> None:
     close = pd.Series(bt["close"].to_numpy(), index=pd.to_datetime(bt["d"]))
     st.divider()
     attention(close, "ks1d", ctx.get("cut") if ctx.get("replay") else None)
+    from src.components.margin_panel import render as margin
+    st.divider()
+    margin("ks1d", ctx.get("cut") if ctx.get("replay") else None)
 
 
 def konsens_view(ctx: dict, tf: str = "1h") -> None:

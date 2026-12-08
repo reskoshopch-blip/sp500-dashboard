@@ -75,6 +75,8 @@ def page() -> None:
     plot(chart(d, theme_mode()), "bt_chart")
     from src.components.attention_panel import render as attention
     attention(d["close"], "bt")
+    from src.components.margin_panel import render as margin
+    margin("bt")
 
     st.markdown("##### Backtest über die ganze Historie (ab " + meta["since"][:4] + ")")
     bt = pd.DataFrame(meta["backtest"])
