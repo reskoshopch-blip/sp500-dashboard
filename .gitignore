@@ -11,3 +11,4 @@ cloud.env
 .streamlit/secrets.toml
 STREAMLIT_SECRETS.txt
 .alert_state/
+out/

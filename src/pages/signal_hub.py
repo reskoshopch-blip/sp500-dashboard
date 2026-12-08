@@ -13,6 +13,32 @@ from src.crypto import signal_hub as sh
 from src.visualization.charts import base_layout
 
 PCT = st.column_config.NumberColumn(format="percent")
+RAW = "https://raw.githubusercontent.com/reskoshopch-blip/sp500-dashboard/data/"
+
+
+@st.cache_data(ttl=600, max_entries=2, show_spinner=False)
+def _published(bucket: int):
+    """Vorgerechnete Daten aus dem stündlichen GitHub-Lauf (Branch «data») → lädt in Sekunden."""
+    import io
+    import json
+
+    import httpx
+    parts, meta = [], {}
+    try:
+        with httpx.Client(timeout=20, follow_redirects=True) as c:
+            for name in ("365", "live"):
+                r = c.get(f"{RAW}signal_hub_{name}.parquet")
+                if r.status_code == 200:
+                    parts.append(pd.read_parquet(io.BytesIO(r.content)))
+                    m = c.get(f"{RAW}meta_{name}.json")
+                    meta[name] = json.loads(m.text) if m.status_code == 200 else {}
+    except Exception:  # noqa: BLE001
+        return None, {}
+    if not parts:
+        return None, {}
+    d = pd.concat(parts)
+    d = d[~d.index.duplicated(keep="last")].sort_index()     # stündliche Werte ersetzen ältere
+    return d, meta
 
 
 @st.cache_data(ttl=3 * 3600, max_entries=2, show_spinner=False)
@@ -30,6 +56,21 @@ def page() -> None:
                "festgelegt, jede Stimme 1 Punkt, nichts angepasst. Das Modell sagt «Zone», deine TA den Einstieg.")
     days = st.radio("Testzeitraum", [180, 365], index=0, horizontal=True, key="sh_days",
                     format_func=lambda x: {180: "6 Monate", 365: "1 Jahr"}[x])
+    live = st.toggle("Live neu rechnen (langsam, 2–4 Min.)", value=False, key="sh_live",
+                     help="Normal lädt die Seite die Daten, die GitHub jede Stunde vorrechnet – in Sekunden.")
+    pub, meta = (None, {}) if live else _published(int(time.time() // 600))
+    if pub is not None:
+        d = pub[pub.index >= pub.index[-1] - pd.Timedelta(days=days)]
+        info = {k: v for m in meta.values() for k, v in (m.get("info") or {}).items()}
+        up = {k: pd.Timestamp(v["updated"]).tz_convert("Europe/Zurich") for k, v in meta.items() if v.get("updated")}
+        st.caption("Daten von GitHub, vorgerechnet: " + " · ".join(
+            f"{'1 Jahr' if k == '365' else 'stündlich'} {t:%d.%m. %H:%M}" for k, t in up.items()))
+        if "365" not in meta and days > 120:
+            st.info("Die Jahres-Daten werden täglich um 05:37 gerechnet – bis dahin nur die letzten 120 Tage.")
+        _body(d, info)
+        return
+    if not live:
+        st.info("Noch keine vorgerechneten Daten (GitHub-Lauf noch nicht eingerichtet) – rechne live.")
     with st.spinner("Lade alle Modelle (1h, 4h, 15m, Tag) … erstes Laden 2–4 Min."):
         try:
             d, info = _cached(days, int(time.time() // (3 * 3600)))
@@ -41,6 +82,10 @@ def page() -> None:
             if st.button("🔄 Neu laden", key="sh_reload"):
                 st.rerun()
             return
+    _body(d, info)
+
+
+def _body(d: pd.DataFrame, info: dict) -> None:
     if info:
         with st.expander("⚠️ Hinweise beim Laden"):
             st.json(info)

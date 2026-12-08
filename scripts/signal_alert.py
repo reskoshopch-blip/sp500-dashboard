@@ -5,6 +5,8 @@ Läuft stündlich über GitHub Actions (.github/workflows/signal_alert.yml). Sch
   python scripts/signal_alert.py           normaler Lauf
   python scripts/signal_alert.py --test    schickt nur eine Testnachricht
   python scripts/signal_alert.py --dry     rechnet, schickt aber nichts (Ausgabe in der Konsole)
+  python scripts/signal_alert.py --full    1 Jahr rechnen (für den Backtest auf der Seite), sonst 120 Tage
+Ergebnis landet in out/ und wird vom Workflow in den Branch «data» gelegt → die Seite lädt es sofort.
 """
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ import sys
 from pathlib import Path
 
 import httpx
+import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -60,7 +63,17 @@ def main() -> None:
         print("Testnachricht gesendet.")
         return
     from src.crypto import signal_hub as sh
-    d, info = sh.collect(DAYS)
+    full = "--full" in args
+    d, info = sh.collect(365 if full else DAYS)
+    out = Path("out")
+    out.mkdir(exist_ok=True)
+    broken = [k for k, v in info.items() if "HYBLOCK_API_KEY" in str(v) or "429" in str(v)]
+    if broken:                                   # unvollständig → nicht veröffentlichen (Seite rechnet dann live)
+        print("Nicht veröffentlicht, unvollständig:", broken)
+    else:
+        d.to_parquet(out / ("signal_hub_365.parquet" if full else "signal_hub_live.parquet"))
+        (out / ("meta_365.json" if full else "meta_live.json")).write_text(json.dumps(
+            {"updated": pd.Timestamp.now(tz="UTC").isoformat(), "info": info}, ensure_ascii=False, default=str))
     cur = sh.latest(d)
     print(json.dumps({k: str(v) for k, v in cur.items()}, ensure_ascii=False))
     if info:
