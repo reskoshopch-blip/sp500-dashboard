@@ -1,0 +1,198 @@
+"""Signal-Zentrale: sammelt den Long-Zustand ALLER Modelle auf einem Stunden-Raster und zählt, wie viele bullish sind.
+
+Regel VOR dem Test festgelegt (Jonas, 08.12.2026: «immer wenn viele Modelle bullish sind → Telegram-Nachricht»):
+  7 Stimmen (je 1 Punkt, keine Gewichte – nichts angepasst):
+    k1h   Konsens 1h grün (Long-Filter an: ≥ +4 Punkte, mind. 2 Modelle, Kurs bestätigt)
+    k4h   Konsens 4h grün (≥ +2 Punkte, mind. 2 Modelle)
+    lf    Long-Finder 4h-Kombi (≥ 2 Long-Signale in 24 h)
+    bids  Akkumulations-Scalp «Bids fangen den Fall», ruhige Phase (in den letzten 4 h)
+    wale  Akkumulations-Scalp «Wale kaufen den Dip», ruhige Phase (in den letzten 4 h)
+    acc   Top-Trader-Setup «Kurs ↓ · Konten shorten» (in den letzten 24 h)
+    phase Marktphase (Vortag) = Kapitulation oder bullische Akkumulation
+  ALARM: mindestens 3 der 7 Stimmen bullish. Neue Episode frühestens 24 h nach der letzten.
+  Test: Long ab der nächsten Stunde, 24 h bzw. 3 Tage halten, mit Kosten, gegen Zufall, beide Hälften.
+Ohne Blick in die Zukunft: eine 4h-Kerze zählt erst ab ihrem Schluss, ein Tageswert erst ab dem Folgetag.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from src.crypto import audit as au
+
+VOTES = {
+    "k1h": "Konsens 1h grün",
+    "k4h": "Konsens 4h grün",
+    "lf": "Long-Finder 4h-Kombi",
+    "bids": "Bids fangen den Fall (ruhig)",
+    "wale": "Wale kaufen den Dip (ruhig)",
+    "acc": "Kurs ↓ · Konten shorten",
+    "phase": "Marktphase Kapitulation/Akkumulation",
+}
+BEAR = {"k1h_s": "Konsens 1h rot", "k4h_s": "Konsens 4h rot", "pos_s": "Kurs ↑ · Wale verkaufen",
+        "phase_s": "Marktphase Verteilung/Abwärtstrend"}
+ALARM_MIN = 3
+GAP = 24
+HOLDS = (24, 72)
+
+
+def _hourly(sig: pd.Series, grid: pd.DatetimeIndex, bar: pd.Timedelta, active_h: int = 1) -> pd.Series:
+    """Signal beliebiger Kerzenlänge → Stunden-Raster. Gilt ab Kerzenschluss, bleibt `active_h` Stunden aktiv."""
+    if sig is None or not len(sig):
+        return pd.Series(False, index=grid)
+    s = sig.fillna(False).astype(bool)
+    s.index = s.index + bar - pd.Timedelta(1, "ns")            # Stunde, in der die Kerze schliesst
+    s = s.groupby(s.index.floor("h")).max()
+    s = s.reindex(s.index.union(grid)).sort_index()
+    if active_h > 1:
+        s = s.fillna(False).astype(float).rolling(f"{active_h}h", min_periods=1).max().astype(bool)
+    else:
+        s = s.ffill().fillna(False).astype(bool)
+    return s.reindex(grid).fillna(False).astype(bool)
+
+
+def collect(days: int = 365, key: str | None = None, bt: pd.DataFrame | None = None) -> tuple[pd.DataFrame, dict]:
+    """Lädt alle Modelle und gibt (Stunden-Tabelle mit v_*-Spalten, Infos/Fehler)."""
+    from src.crypto import accum_scalp as az
+    from src.crypto import audit_data as ad
+    from src.crypto import konsens as ks
+    from src.crypto import long_finder as lf
+    from src.crypto import market_phase as mp
+    from src.crypto import positioning as ps
+    info: dict = {}
+    r1 = ad.build_1h(days, key, bt)
+    info.update({f"1h · {k}": v for k, v in r1["errors"].items()})
+    px = r1["px"]
+    grid = px.index
+    out = px.copy()
+    H, H4, D = pd.Timedelta(hours=1), pd.Timedelta(hours=4), pd.Timedelta(days=1)
+
+    k1 = ks.konsens_score(r1["series"], False, threshold=ks.THRESHOLD, long_threshold=ks.LONG_THRESHOLD_1H,
+                          confirm_long=True)
+    out["v_k1h"] = _hourly(k1["kons_long"], grid, H) if len(k1) else False
+    out["b_k1h_s"] = _hourly(k1["kons_short"], grid, H) if len(k1) else False
+
+    def safe(name, fn):
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001
+            info[name] = str(exc)[:200]
+            return None
+
+    r4 = safe("4h-Konsens", lambda: ad.build_4h(days, key))
+    k4 = ks.konsens_score(r4["series"], False, threshold=ks.THRESHOLD_4H) if r4 else pd.DataFrame()
+    out["v_k4h"] = _hourly(k4["kons_long"], grid, H4) if len(k4) else False
+    out["b_k4h_s"] = _hourly(k4["kons_short"], grid, H4) if len(k4) else False
+
+    lfd = safe("Long-Finder", lambda: lf.build(lf.fetch(days, key)[0]))
+    out["v_lf"] = _hourly(lfd["sig_combo"], grid, H4) if lfd is not None else False
+
+    def _m15():
+        df, inf = az.fetch(days, key)
+        info.update({f"15m · {k}": v for k, v in inf.items() if "429" in str(v) or k == "bid_ask"})
+        return df
+    m15 = safe("15m-Daten", _m15)
+    Q = pd.Timedelta(minutes=15)
+    if m15 is not None:
+        a = az.build(m15)
+        p = ps.build(m15)
+        out["v_bids"] = _hourly(a["sig_bids_r"], grid, Q, 4)
+        out["v_wale"] = _hourly(a["sig_wale_r"], grid, Q, 4)
+        out["v_acc"] = _hourly(p["sig_long_acc"], grid, Q, 24)
+        out["b_pos_s"] = _hourly(p["sig_short_pos"], grid, Q, 24)
+    else:
+        for c in ("v_bids", "v_wale", "v_acc", "b_pos_s"):
+            out[c] = False
+
+    def _phase():
+        df, _e = mp.fetch(max(days + 400, 700), key)
+        return mp.phases(mp.features(df))
+    ph = safe("Marktphasen", _phase)
+    if ph is not None:
+        out["v_phase"] = _hourly(ph["phase"].isin(["kapitulation", "akkumulation"]), grid, D)
+        out["b_phase_s"] = _hourly(ph["phase"].isin(["verteilung", "trend_ab"]), grid, D)
+    else:
+        out["v_phase"] = out["b_phase_s"] = False
+    return score(out), info
+
+
+def score(d: pd.DataFrame) -> pd.DataFrame:
+    d = d.copy()
+    for k in VOTES:
+        d[f"v_{k}"] = d.get(f"v_{k}", False)
+        d[f"v_{k}"] = d[f"v_{k}"].astype(bool) if isinstance(d[f"v_{k}"], pd.Series) else False
+    for k in BEAR:
+        if f"b_{k}" not in d:
+            d[f"b_{k}"] = False
+    d["bull"] = d[[f"v_{k}" for k in VOTES]].sum(axis=1).astype(int)
+    d["bear"] = d[[f"b_{k}" for k in BEAR]].sum(axis=1).astype(int)
+    d["alarm"] = d["bull"] >= ALARM_MIN
+    return d
+
+
+def stats(d: pd.DataFrame) -> pd.DataFrame:
+    px = d[["open", "high", "low", "close"]].dropna()
+    if len(px) < 200:
+        return pd.DataFrame()
+    days = (px.index[-1] - px.index[0]) / pd.Timedelta(days=1)
+    mid = px.index[0] + (px.index[-1] - px.index[0]) / 2
+    rows = []
+    for lvl in (2, ALARM_MIN, 4):
+        sig = (d["bull"] >= lvl).reindex(px.index).fillna(False)
+        for hold in HOLDS:
+            tr = au.trades(sig, px, "Long", hold, gap=GAP)
+            r = au.metrics(tr, days)
+            n, avg = r["Trades"], r.get("Ø netto", np.nan)
+            p, z = au.random_p(px, "Long", hold, n, avg)
+            h1 = tr.loc[tr["Signal"] < mid, "netto"] if n else pd.Series(dtype=float)
+            h2 = tr.loc[tr["Signal"] >= mid, "netto"] if n else pd.Series(dtype=float)
+            both = len(h1) >= 3 and len(h2) >= 3 and h1.mean() > 0 and h2.mean() > 0
+            verdict = ("– zu wenig Fälle" if n < 10 else
+                       "✅ funktioniert" if both and np.isfinite(p) and p < 0.05 and avg > 0 else
+                       "🟡 positiv, nicht signifikant" if avg > 0 else "❌ kein Vorteil")
+            rows.append({"Regel": f"≥ {lvl} von {len(VOTES)} bullish" + (" (Alarm)" if lvl == ALARM_MIN else
+                                                                       " (nur Info)"),
+                         "Halten": "1 Tag" if hold == 24 else "3 Tage", "Trades": n,
+                         "Treffer": r.get("Trefferquote"), "Ø netto": avg, "Ø Zufall": z, "p vs. Zufall": p,
+                         "1. Hälfte Ø": h1.mean() if len(h1) else np.nan,
+                         "2. Hälfte Ø": h2.mean() if len(h2) else np.nan,
+                         "Profit Factor": r.get("Profit Factor"), "Max. Drawdown": r.get("Max. Drawdown"),
+                         "Urteil": verdict})
+    return pd.DataFrame(rows)
+
+
+def vote_stats(d: pd.DataFrame, hold: int = 72) -> pd.DataFrame:
+    """Jede Stimme einzeln (zur Einordnung, gleiche Testlogik)."""
+    px = d[["open", "high", "low", "close"]].dropna()
+    days = (px.index[-1] - px.index[0]) / pd.Timedelta(days=1)
+    rows = []
+    for k, name in VOTES.items():
+        tr = au.trades(d[f"v_{k}"].reindex(px.index).fillna(False), px, "Long", hold, gap=GAP)
+        r = au.metrics(tr, days)
+        rows.append({"Modell": name, "Episoden": r["Trades"], "Treffer (3 T.)": r.get("Trefferquote"),
+                     "Ø netto (3 T.)": r.get("Ø netto", np.nan), "jetzt": "🟢" if bool(d[f"v_{k}"].iloc[-1]) else "–",
+                     "Anteil Zeit aktiv": float(d[f"v_{k}"].mean())})
+    return pd.DataFrame(rows)
+
+
+def trades(d: pd.DataFrame, hold: int = 72, lvl: int = ALARM_MIN) -> pd.DataFrame:
+    px = d[["open", "high", "low", "close"]].dropna()
+    return au.trades((d["bull"] >= lvl).reindex(px.index).fillna(False), px, "Long", hold, gap=GAP)
+
+
+def latest(d: pd.DataFrame) -> dict:
+    last = d.iloc[-1]
+    return {"t": d.index[-1], "close": float(last["close"]), "bull": int(last["bull"]), "bear": int(last["bear"]),
+            "on": [VOTES[k] for k in VOTES if bool(last[f"v_{k}"])],
+            "bear_on": [BEAR[k] for k in BEAR if bool(last[f"b_{k}"])]}
+
+
+def message(s: dict) -> str:
+    t = s["t"].tz_convert("Europe/Zurich") + pd.Timedelta(hours=1)
+    lines = [f"🟢 BTC: {s['bull']} von {len(VOTES)} Modellen bullish",
+             f"Kurs {s['close']:,.0f} $ · Stand {t:%d.%m. %H:%M} (Zürich)".replace(",", "'"), ""]
+    lines += [f"✅ {x}" for x in s["on"]]
+    if s["bear_on"]:
+        lines += ["", "Dagegen:"] + [f"🔴 {x}" for x in s["bear_on"]]
+    lines += ["", "→ Chart prüfen (deine TA entscheidet). Kein Finanzrat."]
+    return "\n".join(lines)

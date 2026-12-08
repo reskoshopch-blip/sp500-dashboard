@@ -10,3 +10,4 @@ cloud.env
 *.zip
 .streamlit/secrets.toml
 STREAMLIT_SECRETS.txt
+.alert_state/

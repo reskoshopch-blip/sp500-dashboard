@@ -1,0 +1,42 @@
+name: Signal-Alarm (Telegram)
+
+on:
+  schedule:
+    - cron: "7 * * * *"        # jede Stunde, kurz nach Kerzenschluss
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Nur Testnachricht schicken"
+        type: boolean
+        default: false
+
+concurrency: signal-alert
+
+jobs:
+  alarm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v4
+        with:
+          path: .alert_state
+          key: alert-state-${{ github.run_id }}
+          restore-keys: alert-state-
+      - run: mkdir -p .alert_state
+      - name: Signale rechnen und ggf. Telegram senden
+        env:
+          HYBLOCK_API_KEY: ${{ secrets.HYBLOCK_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python scripts/signal_alert.py ${{ inputs.test && '--test' || '' }}
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .alert_state
+          key: alert-state-${{ github.run_id }}

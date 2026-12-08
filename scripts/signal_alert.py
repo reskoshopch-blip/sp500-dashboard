@@ -1,0 +1,79 @@
+"""Signal-Alarm: rechnet die Signal-Zentrale und schickt eine Telegram-Nachricht, wenn ≥ 3 von 7 Modellen bullish sind.
+
+Läuft stündlich über GitHub Actions (.github/workflows/signal_alert.yml). Schlüssel kommen NUR aus Umgebungsvariablen
+(GitHub → Settings → Secrets): HYBLOCK_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID.
+  python scripts/signal_alert.py           normaler Lauf
+  python scripts/signal_alert.py --test    schickt nur eine Testnachricht
+  python scripts/signal_alert.py --dry     rechnet, schickt aber nichts (Ausgabe in der Konsole)
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import httpx
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+STATE = Path(os.getenv("ALERT_STATE", ".alert_state/state.json"))
+DAYS = 120   # genug Vorlauf für alle Perzentile/Mediane (längstes Fenster: 90 T. im Long-Finder, 30 T. Volatilität)
+
+
+def send(text: str) -> None:
+    tok, chat = os.getenv("TELEGRAM_BOT_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not tok or not chat:
+        raise SystemExit("TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID fehlen (GitHub → Settings → Secrets).")
+    r = httpx.post(f"https://api.telegram.org/bot{tok}/sendMessage", json={"chat_id": chat, "text": text},
+                   timeout=20)
+    if r.status_code != 200:
+        raise SystemExit(f"Telegram-Fehler {r.status_code}: {r.text[:200]}")
+
+
+def load() -> dict:
+    try:
+        return json.loads(STATE.read_text())
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def save(s: dict) -> None:
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(s))
+
+
+def decide(cur: dict, prev: dict, alarm_min: int) -> tuple[bool, dict]:
+    """Nachricht bei neuer Episode (Schwelle neu erreicht) oder wenn innerhalb der Episode weitere Modelle dazukommen."""
+    on = cur["bull"] >= alarm_min
+    was = bool(prev.get("active"))
+    fire = on and (not was or cur["bull"] > int(prev.get("max_bull", 0)))
+    new = {"active": on, "max_bull": max(cur["bull"], int(prev.get("max_bull", 0))) if on and was else
+           (cur["bull"] if on else 0), "t": str(cur["t"])}
+    return fire, new
+
+
+def main() -> None:
+    args = set(sys.argv[1:])
+    if "--test" in args:
+        send("✅ Signal-Alarm verbunden. Du bekommst hier eine Nachricht, wenn ≥ 3 von 7 BTC-Modellen bullish sind.")
+        print("Testnachricht gesendet.")
+        return
+    from src.crypto import signal_hub as sh
+    d, info = sh.collect(DAYS)
+    cur = sh.latest(d)
+    print(json.dumps({k: str(v) for k, v in cur.items()}, ensure_ascii=False))
+    if info:
+        print("Hinweise:", json.dumps(info, ensure_ascii=False)[:1500])
+    fire, new = decide(cur, load(), sh.ALARM_MIN)
+    if fire:
+        txt = sh.message(cur)
+        print(txt)
+        if "--dry" not in args:
+            send(txt)
+    if "--dry" not in args:
+        save(new)
+
+
+if __name__ == "__main__":
+    main()
