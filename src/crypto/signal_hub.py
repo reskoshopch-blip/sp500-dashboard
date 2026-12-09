@@ -75,6 +75,7 @@ def collect(days: int = 365, key: str | None = None, bt: pd.DataFrame | None = N
     r1 = ad.build_1h(days, key, bt)
     info.update({f"1h · {k}": v for k, v in r1["errors"].items()})
     px = r1["px"]
+    px = px[px.index + pd.Timedelta(hours=1) <= pd.Timestamp.now(tz="UTC")]   # nur geschlossene Stunden-Kerzen
     grid = px.index
     out = px.copy()
     H, H4, D = pd.Timedelta(hours=1), pd.Timedelta(hours=4), pd.Timedelta(days=1)

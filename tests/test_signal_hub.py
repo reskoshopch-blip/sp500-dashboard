@@ -74,7 +74,7 @@ def test_collect_wiring(monkeypatch):
     from tests.test_accum_scalp import _df as m15
 
     rng = np.random.default_rng(1)
-    end = pd.Timestamp("2026-12-08 20:00", tz="UTC")
+    end = pd.Timestamp.now(tz="UTC").floor("h")              # letzte Kerze = gerade laufende Stunde
 
     def ohlc(freq, n):
         idx = pd.date_range(end=end, periods=n, freq=freq)
@@ -102,7 +102,8 @@ def test_collect_wiring(monkeypatch):
     monkeypatch.setattr(mp, "fetch", lambda days, key=None: (daily, {}))
     d, info = sh.collect(60)
     assert not info, info
-    assert d.index.equals(px1.index)
+    assert d.index[-1] + pd.Timedelta(hours=1) <= pd.Timestamp.now(tz="UTC")   # offene Kerze weg
+    assert d.index.equals(px1.index[px1.index + pd.Timedelta(hours=1) <= pd.Timestamp.now(tz="UTC")])
     assert {f"v_{k}" for k in sh.VOTES} <= set(d.columns) and d["bull"].max() >= 2
     assert d["v_k1h"].any() and d["v_k4h"].any() and d["v_phase"].dtype == bool
     assert "b_flush_s" in d and d["bear"].max() >= 1
