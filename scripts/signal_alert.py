@@ -63,7 +63,8 @@ def main() -> None:
         send("✅ Signal-Alarm verbunden. Nachrichten bei: ≥ 3 von 7 Modellen bullish, ≥ 3 von 5 bärisch, "
              "und sofort bei Top-Signalen (Long-Finder-Kombi, Bids fangen den Fall).")
         print("Testnachricht gesendet.")
-        return
+        if "--full" not in args:          # beide Haken an → nach dem Test trotzdem das Jahr rechnen
+            return
     from src.crypto import signal_hub as sh
     full = "--full" in args
     d, info = sh.collect(365 if full else DAYS)
