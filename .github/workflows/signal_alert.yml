@@ -46,7 +46,7 @@ jobs:
           python scripts/signal_alert.py ${{ inputs.test && '--test' || '' }}
           ${{ (github.event.schedule == '37 4 * * *' || inputs.full) && '--full' || '' }}
       - name: Ergebnis in Branch «data» legen (Seite lädt es sofort)
-        if: success() && !inputs.test
+        if: success() && (!inputs.test || inputs.full)
         run: |
           ls out/*.parquet >/dev/null 2>&1 || { echo "nichts zu veröffentlichen"; exit 0; }
           git config --global user.name "signal-bot"
