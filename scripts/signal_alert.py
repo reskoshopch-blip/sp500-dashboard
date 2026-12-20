@@ -61,7 +61,7 @@ def main() -> None:
     args = set(sys.argv[1:])
     if "--test" in args:
         send("✅ Signal-Alarm verbunden. Nachrichten bei: ≥ 3 von 7 Modellen bullish, ≥ 3 von 5 bärisch, "
-             "und sofort bei Top-Signalen (Long-Finder-Kombi, Bids fangen den Fall).")
+             "sofort bei Top-Signalen (Long-Finder-Kombi, Bids fangen den Fall) und bei jedem Modell-Wechsel.")
         print("Testnachricht gesendet.")
         if "--full" not in args:          # beide Haken an → nach dem Test trotzdem das Jahr rechnen
             return
@@ -94,12 +94,16 @@ def main() -> None:
     for c in cur["top"]:
         if c not in prev_top:                                  # Modell neu angeschlagen
             msgs.append(sh.message_top(cur, c))
+    states = sh.model_states(d)
+    fl = sh.flips(st.get("models", {}), states)
+    if fl:
+        msgs.append(sh.message_flips(cur, fl))
     for txt in msgs:
         print(txt, "\n---")
         if "--dry" not in args:
             send(txt)
     if "--dry" not in args:
-        save({"bull": nb, "bear": nr, "top": cur["top"]})
+        save({"bull": nb, "bear": nr, "top": cur["top"], "models": states})
 
 
 if __name__ == "__main__":

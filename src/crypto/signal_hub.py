@@ -80,6 +80,7 @@ def collect(days: int = 365, key: str | None = None, bt: pd.DataFrame | None = N
     out = px.copy()
     H, H4, D = pd.Timedelta(hours=1), pd.Timedelta(hours=4), pd.Timedelta(days=1)
 
+    _models(out, r1["series"], grid, H)
     k1 = ks.konsens_score(r1["series"], False, threshold=ks.THRESHOLD, long_threshold=ks.LONG_THRESHOLD_1H,
                           confirm_long=True)
     out["v_k1h"] = _hourly(k1["kons_long"], grid, H) if len(k1) else False
@@ -94,6 +95,8 @@ def collect(days: int = 365, key: str | None = None, bt: pd.DataFrame | None = N
 
     r4 = safe("4h-Konsens", lambda: ad.build_4h(days, key))
     k4 = ks.konsens_score(r4["series"], False, threshold=ks.THRESHOLD_4H) if r4 else pd.DataFrame()
+    if r4:
+        _models(out, r4["series"], grid, H4)
     out["v_k4h"] = _hourly(k4["kons_long"], grid, H4) if len(k4) else False
     out["b_k4h_s"] = _hourly(k4["kons_short"], grid, H4) if len(k4) else False
 
@@ -128,6 +131,67 @@ def collect(days: int = 365, key: str | None = None, bt: pd.DataFrame | None = N
     else:
         out["v_phase"] = out["b_phase_s"] = False
     return score(out), info
+
+
+def _models(out: pd.DataFrame, series: dict, grid: pd.DatetimeIndex, bar: pd.Timedelta) -> None:
+    """Zustand jedes Einzelmodells (Long/Short aktiv inkl. Haltedauer wie im Konsens) → Spalten m_<key>_l / m_<key>_s."""
+    from src.crypto import konsens as ks
+    for key, f in series.items():
+        hold = ks.WEIGHTS.get(key, (1, 1, 1))[2]
+        for side, col in (("l", "sig_long"), ("s", "sig_short")):
+            if col not in f:
+                continue
+            act = f[col].fillna(False).astype(float).rolling(max(hold, 1), min_periods=1).max().astype(bool)
+            out[f"m_{key}_{side}"] = _hourly(act, grid, bar)
+
+
+def model_names() -> dict[str, str]:
+    from src.crypto import konsens as ks
+    return {m.key: f"{m.name} ({m.tf})" for m in ks.MODELS}
+
+
+def model_states(d: pd.DataFrame) -> dict[str, str]:
+    """Aktueller Zustand JEDES Modells: 'long' / 'short' / 'neutral' (Einzelmodelle + Zentrale-Stimmen)."""
+    last = d.iloc[-1]
+    names = model_names()
+    out: dict[str, str] = {}
+    keys = sorted({c[2:-2] for c in d.columns if c.startswith("m_") and c[-2:] in ("_l", "_s")})
+    for k in keys:
+        lg, sh_ = bool(last.get(f"m_{k}_l", False)), bool(last.get(f"m_{k}_s", False))
+        out[names.get(k, k)] = "long" if lg and not sh_ else "short" if sh_ and not lg else "neutral"
+    extra = {"v_lf": VOTES["lf"], "v_bids": VOTES["bids"], "v_wale": VOTES["wale"], "v_acc": VOTES["acc"],
+             "b_pos_s": BEAR["pos_s"], "b_flush_s": BEAR["flush_s"]}
+    for c, name in extra.items():
+        if c in d:
+            out[name] = ("long" if c.startswith("v_") else "short") if bool(last[c]) else "neutral"
+    if "v_phase" in d and "b_phase_s" in d:
+        out["Marktphase (Tag)"] = "long" if bool(last["v_phase"]) else "short" if bool(last["b_phase_s"]) else \
+            "neutral"
+    out["Konsens 1h"] = "long" if bool(last.get("v_k1h", False)) else "short" if bool(last.get("b_k1h_s", False)) \
+        else "neutral"
+    out["Konsens 4h"] = "long" if bool(last.get("v_k4h", False)) else "short" if bool(last.get("b_k4h_s", False)) \
+        else "neutral"
+    return out
+
+
+ICON = {"long": "🟢 LONG", "short": "🔴 SHORT", "neutral": "⚪ neutral"}
+
+
+def flips(prev: dict[str, str], cur: dict[str, str]) -> list[tuple[str, str, str]]:
+    """Welche Modelle haben seit dem letzten Lauf gewechselt? (Name, vorher, jetzt) – erster Lauf: keine."""
+    if not prev:
+        return []
+    return [(n, prev.get(n, "neutral"), st) for n, st in cur.items() if st != prev.get(n, "neutral")]
+
+
+def message_flips(s: dict, fl: list[tuple[str, str, str]]) -> str:
+    order = {"long": 0, "short": 1, "neutral": 2}
+    fl = sorted(fl, key=lambda x: order[x[2]])
+    lines = [f"🔄 {len(fl)} Modell{'e' if len(fl) > 1 else ''} gewechselt", _head(s), ""]
+    lines += [f"{ICON[now]}  {name}  (vorher {ICON[before].split(' ')[-1]})" for name, before, now in fl]
+    lines += ["", f"Gesamt: {s['bull']}/{len(VOTES)} bullish · {s['bear']}/{len(BEAR)} bärisch",
+              "Kein Finanzrat."]
+    return "\n".join(lines)
 
 
 def score(d: pd.DataFrame) -> pd.DataFrame:

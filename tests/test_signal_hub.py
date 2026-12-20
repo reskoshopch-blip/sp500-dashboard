@@ -107,6 +107,10 @@ def test_collect_wiring(monkeypatch):
     assert {f"v_{k}" for k in sh.VOTES} <= set(d.columns) and d["bull"].max() >= 2
     assert d["v_k1h"].any() and d["v_k4h"].any() and d["v_phase"].dtype == bool
     assert "b_flush_s" in d and d["bear"].max() >= 1
+    assert {"m_cvd_div_1h_l", "m_cvd_div_1h_s", "m_funding_4h_l"} <= set(d.columns)
+    st = sh.model_states(d)
+    assert "CVD-Divergenz (1h)" in " ".join(st) or any("(1h)" in k for k in st)
+    assert set(st.values()) <= {"long", "short", "neutral"}
 
 
 def test_main_messages(monkeypatch, tmp_path, capsys):
@@ -127,3 +131,17 @@ def test_main_messages(monkeypatch, tmp_path, capsys):
     n = len(sent)
     sa.main()
     assert len(sent) == n
+
+
+def test_flips_message():
+    d = _hub()
+    d["m_cvd_div_1h_l"] = False
+    d["m_cvd_div_1h_s"] = False
+    st0 = sh.model_states(d)
+    assert sh.flips({}, st0) == []                       # erster Lauf: nichts schicken
+    d.iloc[-1, d.columns.get_loc("m_cvd_div_1h_l")] = True
+    st1 = sh.model_states(d)
+    fl = sh.flips(st0, st1)
+    assert len(fl) == 1 and fl[0][2] == "long"
+    m = sh.message_flips(sh.latest(d), fl)
+    assert "gewechselt" in m and "LONG" in m
