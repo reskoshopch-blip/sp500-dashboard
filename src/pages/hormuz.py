@@ -26,10 +26,61 @@ def load(version: float, data_dir: str) -> pd.DataFrame:
     return d.set_index("d")
 
 
+@st.cache_data(ttl=20 * 60, max_entries=2, show_spinner=False)
+def _incidents(bucket: int):
+    from src.geo import incidents as inc
+    return inc.fetch("7d", 100)
+
+
+def _ticker() -> None:
+    import time as _t
+
+    from src.geo import incidents as inc
+    st.markdown("##### 🚨 Vorfälle: Tanker, Huthi, Beschlagnahmungen (live, letzte 7 Tage)")
+    try:
+        df = _incidents(int(_t.time() // (20 * 60)))
+    except Exception as exc:  # noqa: BLE001
+        st.warning("Nachrichten gerade nicht abrufbar (GDELT drosselt manchmal) – in ein paar Minuten neu laden.")
+        with st.expander("Details (für Claude)"):
+            st.code(str(exc)[:500])
+        return
+    if df.empty:
+        st.caption("Keine passenden Meldungen in den letzten 7 Tagen.")
+        return
+    s = inc.summary(df, 24)
+    c = st.columns(4)
+    c[0].metric("Angriffs-Meldungen 24 h", s["angriffe"])
+    c[1].metric("Beschlagnahmungen 24 h", s["beschlagnahmt"])
+    c[2].metric("Huthi-Meldungen 24 h", s["huthi"])
+    la = s.get("letzter_angriff")
+    c[3].metric("Letzte Angriffs-Meldung", f"{la.tz_convert('Europe/Zurich'):%d.%m. %H:%M}" if pd.notna(la) else "–")
+    cats = [x for x, _ in inc.CATS] + ["⚪ Sonstiges"]
+    f = st.columns([3, 1, 1])
+    sel = f[0].multiselect("Art", cats, default=cats[:3], key="hz_inc_cat")
+    huthi = f[1].toggle("Nur Huthi", key="hz_inc_huthi")
+    span = f[2].selectbox("Zeitraum", ["24 Std.", "3 Tage", "7 Tage"], index=1, key="hz_inc_span")
+    hrs = {"24 Std.": 24, "3 Tage": 72, "7 Tage": 168}[span]
+    v = df[df["kategorie"].isin(sel) & (df["zeit"] >= pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=hrs))]
+    if huthi:
+        v = v[v["huthi"]]
+    if v.empty:
+        st.caption("Keine Meldungen für diese Auswahl.")
+    for _, r in v.head(25).iterrows():
+        when = f"{r['zeit'].tz_convert('Europe/Zurich'):%d.%m. %H:%M}" if pd.notna(r["zeit"]) else ""
+        st.markdown(f"{r['kategorie'].split(' ')[0]} [{r['titel'][:140]}]({r['url']})  \n"
+                    f"<small>{r['kategorie']}{' · Huthi' if r['huthi'] else ''} · {r['quelle']} · {when}</small>",
+                    unsafe_allow_html=True)
+    st.caption("Medienberichte (GDELT, alle 20 Min. neu), automatisch nach Stichwörtern im Titel eingeordnet – "
+               "können doppelt, ungenau oder alt sein. Offizielle Warnungen für die Schifffahrt: "
+               f"[UKMTO]({inc.UKMTO}).")
+
+
 def page() -> None:
     st.title("Strasse von Hormus")
     st.caption("Rund ein Fünftel des weltweiten Öls fährt durch die Meerenge zwischen Iran und Oman. Der Tracker "
                "misst die Lage über Nachrichten (GDELT), Öl-Volatilität, Brent-Prämie, Tanker-Aktien und Gold.")
+    _ticker()
+    st.divider()
     j = _g() / "hormuz.json"
     if not j.exists():
         st.info("Noch keine Daten. Auf dem PC `hormus.bat` ausführen (danach alle 30 Min. mit `pizza.bat`).")
